@@ -1208,3 +1208,48 @@ def test_bandwidth_limit_ignores_a_poll_that_read_the_router_before_the_write() 
     host["traffic-shape"] = {"rx": 4096, "tx": 4096, "mode": "mac"}
     entity._handle_coordinator_update()
     assert entity.native_value == 4096
+
+
+def _record_published(entity) -> list[float]:
+    """States HA would record: it drops a write that repeats the last state."""
+    published: list[float] = []
+
+    def write() -> None:
+        if not published or published[-1] != entity.native_value:
+            published.append(entity.native_value)
+
+    entity.async_write_ha_state = write
+    return published
+
+
+def test_bandwidth_limit_publishes_a_router_override_when_the_grace_expires() -> None:
+    """An idle client's row repeats byte for byte, so the poll that ends the
+    grace must still publish the router's value, not keep the written one."""
+    import asyncio
+
+    entity, host = _shape_number({"rx": 0, "tx": 0, "mode": "mac"})
+    entity._handle_coordinator_update()
+    published = _record_published(entity)
+
+    asyncio.run(entity.async_set_native_value(4096))
+    host["traffic-shape"] = {"rx": 2048, "tx": 2048, "mode": "mac"}  # changed in the router UI
+    entity._handle_coordinator_update()
+    entity._handle_coordinator_update()
+    entity._handle_coordinator_update()
+
+    assert published == [4096, 2048]
+
+
+def test_bandwidth_limit_publishes_the_router_value_when_a_write_never_lands() -> None:
+    import asyncio
+
+    entity, _host = _shape_number({"rx": 0, "tx": 0, "mode": "mac"})
+    entity._handle_coordinator_update()
+    published = _record_published(entity)
+
+    asyncio.run(entity.async_set_native_value(4096))
+    entity._handle_coordinator_update()
+    entity._handle_coordinator_update()
+    entity._handle_coordinator_update()
+
+    assert published == [4096, 0]

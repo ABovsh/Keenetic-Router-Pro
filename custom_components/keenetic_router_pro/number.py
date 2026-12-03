@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfDataRate
@@ -93,6 +95,15 @@ class KeeneticClientRateLimitNumber(ClientEntity, NumberEntity, RestoreEntity):
             return int(shape.get("tx"))
         except (TypeError, ValueError):
             return None
+
+    @property
+    def _fingerprint_source(self) -> dict[str, Any] | None:
+        # The shown value also depends on the write grace, so an idle client's
+        # identical row must not suppress the switch back to the router value.
+        client = self._client
+        if client is None:
+            return None
+        return {**client, "_shown_limit": self.native_value}
 
     @property
     def native_value(self) -> float:

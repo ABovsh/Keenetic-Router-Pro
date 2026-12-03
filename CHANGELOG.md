@@ -8,6 +8,12 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
+## Unreleased
+
+### 🐛 Fixed
+
+- **Bandwidth Limit shows the router's value when it differs from the one you set.** If the router does not apply the new limit, or it is changed in the router's web interface right after, the entity switches to the router's value within two refreshes, including for clients that are currently idle.
+
 ## 2.0.0
 
 ### 🔧 Changed
