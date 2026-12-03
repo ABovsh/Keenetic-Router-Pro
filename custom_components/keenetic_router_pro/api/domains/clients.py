@@ -276,11 +276,3 @@ class ClientsMixin:
                 f"ip traffic-shape host {mac_clean} rate {rate}"
             )
         await self._rci_parse("system configuration save")
-
-    async def async_block_client(self, mac: str) -> None:
-        """Block a client's internet access."""
-        await self.async_set_client_policy(mac, "deny")
-
-    async def async_unblock_client(self, mac: str) -> None:
-        """Unblock a client's internet access."""
-        await self.async_set_client_policy(mac, "default")

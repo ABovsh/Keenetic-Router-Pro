@@ -26,7 +26,7 @@ def _logged_text(caplog: pytest.LogCaptureFixture) -> str:
 @pytest.mark.parametrize(
     ("method_name", "args"),
     [
-        ("async_block_client", (MAC,)),
+        ("async_set_client_policy", (MAC, "deny")),
         ("async_set_client_policy", (MAC, "Policy1")),
         ("async_reboot_mesh_node", (MAC_LOWER,)),
         ("async_start_node_firmware_update", ("192.0.2.5", "Kitchen", MAC_LOWER)),
