@@ -178,6 +178,19 @@ class KeeneticClientPolicySelect(ClientEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected policy."""
+        try:
+            await self._write_option(option)
+        finally:
+            # host_policies lives in the slow fetch tier (~3 min); without this
+            # the confirming refresh below would republish the stale cached
+            # snapshot and the dropdown would snap back to the old value. A
+            # write that fails midway (``permit`` landed, ``policy`` did not)
+            # also changed the router, so it refetches too.
+            self.coordinator.request_host_policies_refresh()
+            await self.coordinator.async_request_refresh(full=False)
+
+    async def _write_option(self, option: str) -> None:
+        """Send the router commands for ``option`` and show it optimistically."""
         if option == DEFAULT_POLICY_OPTION:
             await self._api_client.async_set_client_policy(self._mac, "default")
             self._apply_optimistic_policy(policy_id=None, access="permit")
@@ -195,12 +208,6 @@ class KeeneticClientPolicySelect(ClientEntity, SelectEntity):
                 )
             await self._api_client.async_set_client_policy(self._mac, policy_id)
             self._apply_optimistic_policy(policy_id=policy_id, access="permit")
-
-        # host_policies lives in the slow fetch tier (~3 min); without this
-        # the confirming refresh below would republish the stale cached
-        # snapshot and the dropdown would snap back to the old value.
-        self.coordinator.request_host_policies_refresh()
-        await self.coordinator.async_request_refresh(full=False)
 
     def _apply_optimistic_policy(self, policy_id: str | None, access: str) -> None:
         """Publish the router-accepted policy into coordinator data now.

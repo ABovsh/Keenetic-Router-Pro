@@ -13,6 +13,7 @@ git log.
 ### 🐛 Fixed
 
 - **Bandwidth Limit shows the router's value when it differs from the one you set.** If the router does not apply the new limit, or it is changed in the router's web interface right after, the entity switches to the router's value within two refreshes, including for clients that are currently idle.
+- **Connection Policy re-reads the router after a failed change.** When a policy change fails partway, the dropdown is refreshed from the router right away instead of showing the old policy for up to three minutes.
 
 ## 2.0.0
 
