@@ -10,6 +10,10 @@ git log.
 
 ## Unreleased
 
+### Improvements
+
+- Administrators can read the latest hotspot client observation through the Get client snapshot action without starting another router session.
+
 ### 🐛 Fixed
 
 - **Bandwidth Limit shows the router's value when it differs from the one you set.** If the router does not apply the new limit, or it is changed in the router's web interface right after, the entity switches to the router's value within two refreshes, including for clients that are currently idle.

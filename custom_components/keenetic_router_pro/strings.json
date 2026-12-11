@@ -1,4 +1,16 @@
 {
+  "services": {
+    "get_client_snapshot": {
+      "name": "Get client snapshot",
+      "description": "Get the last observed hotspot clients and observation time. Requires administrator access.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Router",
+          "description": "Router to read."
+        }
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {

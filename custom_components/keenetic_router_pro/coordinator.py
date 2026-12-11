@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -125,6 +125,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name="keenetic_router_pro",
             update_interval=timedelta(seconds=FAST_SCAN_INTERVAL),
         )
+        self.hotspot_observation: tuple[str, list[dict[str, Any]]] | None = None
         self.client = client
         self._refresh_count = 0
         # Set from the config entry by __init__/async_update_listener. When a
@@ -456,6 +457,9 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     source for source, _generation in pending.switches
                     if _SWITCH_READ_FAILURES[source].isdisjoint(failed)
                 }
+
+            if Source.HOSTS in due and not reads.clients_stale and reads.clients:
+                self.hotspot_observation = (datetime.now(UTC).isoformat(), reads.clients)
 
             snapshot["new_clients"] = (
                 self._observe_hotspot_clients(snapshot["clients_by_mac"])

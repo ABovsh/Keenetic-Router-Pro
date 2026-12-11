@@ -458,7 +458,10 @@ PLATFORMS: list[str] = [
 ]
 
 
-async def async_setup(_hass: HomeAssistant, _config: dict) -> bool:
+async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
+    from .client_snapshot import register_snapshot_service
+
+    register_snapshot_service(hass)
     return True
 
 
