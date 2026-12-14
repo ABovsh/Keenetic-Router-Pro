@@ -2,16 +2,16 @@
 
 These are pure transforms of already-fetched data — no RCI calls — extracted
 from ``KeeneticCoordinator._async_update_data_unlocked`` so the two blocks
-can be unit-tested directly. Behavior is unchanged from the inline
-implementation.
+can be unit-tested directly.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from ..utils import coerce_byte_count, first_present
+from ..utils import coerce_byte_count, first_present, wan_link_is_up
 from .derived import counter_rate_bytes_per_second, order_wan_interfaces
+from .fetching import OPTIONAL_FETCH_GRACE_ATTEMPTS
 
 
 def _first_stat_int(stats: dict[str, Any], *keys: str) -> int | None:
@@ -45,6 +45,64 @@ def _stamp_ping_check(wan: dict[str, Any], pc: dict[str, Any] | None) -> None:
     else:
         wan["ping_check"] = None
         wan["internet_access_source"] = "heuristic"
+
+
+def resolve_wan_observations(
+    wan_by_id: dict[str, dict[str, Any]],
+    previous: dict[str, Any],
+    *,
+    ping_check_failed: bool,
+    interfaces_fresh: bool,
+) -> dict[str, Any]:
+    """Resolve current evidence and carry the last complete Connected views."""
+    previous_wans = previous.get("wan_by_id", {})
+    previous_gaps = previous.get("_wan_ping_check_gaps", {})
+    unmonitored = (
+        set(previous.get("_wan_ping_check_unmonitored", ())) if ping_check_failed else set()
+    )
+    gaps = {}
+    fresh_by_id = {}
+    for wan_id, wan in wan_by_id.items():
+        pc = wan.get("ping_check") or {}
+        passing = pc.get("passing")
+        if not ping_check_failed and passing is None and pc.get("profile") is None:
+            # A successful inventory can establish no binding, including when
+            # the only profiles on a line are ignored one-off tests.
+            unmonitored.add(wan_id)
+
+        fresh = interfaces_fresh
+        if wan_id not in unmonitored:
+            if interfaces_fresh and not wan_link_is_up(wan):
+                wan["internet_access"] = False
+                if ping_check_failed or passing is not False:
+                    _stamp_ping_check(wan, None)
+            elif ping_check_failed or passing is None:
+                fresh = False
+                wan["internet_access"] = None
+                prior_gap = previous_gaps.get(wan_id, {})
+                held = prior_gap.get("wan", previous_wans.get(wan_id))
+                gaps[wan_id] = {
+                    "attempts": min(
+                        prior_gap.get("attempts", 0) + 1, OPTIONAL_FETCH_GRACE_ATTEMPTS + 1
+                    ),
+                    "wan": held if held and held.get("internet_access") is not None else None,
+                }
+        fresh_by_id[wan_id] = fresh
+
+    eligible = [wan_id for wan_id, wan in wan_by_id.items() if wan.get("enabled") is not False]
+    aggregate_fresh = interfaces_fresh and (
+        all(fresh_by_id[wan_id] for wan_id in eligible)
+        or any(
+            fresh_by_id[wan_id] and wan_by_id[wan_id].get("internet_access") is True
+            for wan_id in eligible
+        )
+    )
+    return {
+        "wan_observation_fresh": aggregate_fresh,
+        "wan_observation_fresh_by_id": fresh_by_id,
+        "_wan_ping_check_unmonitored": sorted(unmonitored.intersection(wan_by_id)),
+        "_wan_ping_check_gaps": gaps,
+    }
 
 
 # Per-WAN fields that come from ``show/interface/stat`` (medium tier).
@@ -155,14 +213,7 @@ def enrich_wan_interfaces(
         wan["stats_timestamp"] = stats.get("timestamp")
         wan["_sample_ts"] = now_ts
 
-        # --- Authoritative ping-check override ---
-        # When the router itself reports a ping-check result for
-        # this WAN, trust it over the heuristic. Three cases:
-        #   passing=True  -> internet_access=True (ping check ok)
-        #   passing=False -> internet_access=False (real outage,
-        #                    the case the feature request is about)
-        #   passing=None  -> no real profile attached / mixed state
-        #                    -> keep the heuristic value from api.py
+        # Pending checks and link evidence are resolved together after enrichment.
         _stamp_ping_check(wan, ping_check_status.get(wan_id))
 
         prev = prev_wan_by_id.get(wan_id)

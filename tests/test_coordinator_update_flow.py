@@ -116,7 +116,7 @@ class FakeKeeneticClient:
     async def async_get_ndns_info(self) -> dict[str, Any]:
         return {"name": "router", "domain": "keenetic.pro"}
 
-    async def async_get_ping_check_status(self) -> dict[str, Any]:
+    async def async_get_ping_check_status(self, *, raise_on_failure: bool = False) -> dict[str, Any]:
         return self.ping_check
 
     async def async_get_ipsec_status(self) -> dict[str, Any]:
@@ -517,7 +517,7 @@ def test_coordinator_tolerates_malformed_optional_dict_payloads() -> None:
             "SKIP": "not-a-map",
         }
 
-    async def malformed_ping_check_status() -> list[Any]:
+    async def malformed_ping_check_status(*, raise_on_failure: bool = False) -> list[Any]:
         return ["not-a-dict"]
 
     client.async_get_ipsec_status = malformed_crypto_maps  # type: ignore[assignment]

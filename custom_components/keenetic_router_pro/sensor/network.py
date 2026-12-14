@@ -32,6 +32,7 @@ from ..utils import (
     coerce_byte_count,
     coerce_float,
     coerce_seconds,
+    wan_link_is_up,
 )
 
 _ICON_IP_NETWORK = "mdi:ip-network"
@@ -555,8 +556,6 @@ class _DowntimeClockMixin:
         """Return True when the router answered and is past its boot."""
         if not self.coordinator.last_update_success:
             return False
-        if not (self.coordinator.data or {}).get("wan_observation_fresh", True):
-            return False
         system = (self.coordinator.data or {}).get("system") or {}
         uptime = coerce_seconds(system.get("uptime"), default=None)
         return uptime is None or uptime >= self._BOOT_GRACE
@@ -612,6 +611,7 @@ class KeeneticWanDowntimeSensor(
         ControllerEntity.__init__(self, coordinator, entry.entry_id, entry.title)
         self._seconds = 0.0
         self._down_since = None
+        self._last_available: bool | None = None
 
     @property
     def unique_id(self) -> str:
@@ -629,15 +629,20 @@ class KeeneticWanDowntimeSensor(
         data = self.coordinator.data or {}
         wans = [w for w in data.get("wan_interfaces") or [] if isinstance(w, dict)]
         if wans:
-            return not any(w.get("internet_access") for w in wans)
+            eligible = [w for w in wans if w.get("enabled") is not False]
+            return bool(eligible) and not any(w.get("internet_access") for w in eligible)
         return not data.get("active_wan")
 
     def _handle_coordinator_update(self) -> None:
         # A failed tick leaves the PREVIOUS payload in place; we genuinely do
         # not know the WAN state, so stop the clock instead of reading it.
-        self._accrue(self._internet_down() if self._router_settled() else None)
-        self._settle_published()
-        super()._handle_coordinator_update()
+        data = self.coordinator.data or {}
+        fresh = data.get("wan_observation_fresh", True)
+        self._accrue(self._internet_down() if fresh and self._router_settled() else None)
+        available = self.available
+        if self._settle_published() or available != self._last_available:
+            self._last_available = available
+            super()._handle_coordinator_update()
 
 
 class KeeneticWanLinkDowntimeSensor(
@@ -698,14 +703,14 @@ class KeeneticWanLinkDowntimeSensor(
     def _provider_down(wan: dict[str, Any]) -> bool:
         if not wan.get("enabled"):
             return False
-        raw = wan.get("raw") if isinstance(wan.get("raw"), dict) else {}
-        link_up = wan.get("link_state") == LINK_STATE_UP and str(
-            raw.get("link") or LINK_STATE_UP
-        ).lower() == LINK_STATE_UP
-        return not link_up or wan.get("internet_access") is False
+        return not wan_link_is_up(wan) or wan.get("internet_access") is False
 
     def _handle_coordinator_update(self) -> None:
-        wan = self._wan if self._router_settled() else None
+        data = self.coordinator.data or {}
+        fresh = data.get("wan_observation_fresh_by_id", {}).get(
+            self._wan_id, data.get("wan_observation_fresh", True)
+        )
+        wan = self._wan if fresh and self._router_settled() else None
         self._accrue(None if wan is None else self._provider_down(wan))
         if self._settle_published():
             self.async_write_ha_state()

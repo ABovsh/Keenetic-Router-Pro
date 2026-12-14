@@ -391,12 +391,6 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ", ".join(failure.name for failure in failed_fetches),
                 )
 
-            # Carried WAN values alone are insufficient to detect a fresh outage.
-            wan_observation_fresh = (
-                critical_decision.action == "ok"
-                and not links.wan_interfaces_failed
-                and not primary.ping_check_failed
-            )
             snapshot = _assemble_snapshot(
                 primary,
                 links,
@@ -405,7 +399,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 cached=previous,
                 merged_system=merged_system,
                 client_stats=client_stats,
-                wan_observation_fresh=wan_observation_fresh,
+                wan_interfaces_fresh=critical_decision.action == "ok"
+                and not links.wan_interfaces_failed,
                 clock=asyncio.get_running_loop().time,
             )
 
@@ -534,11 +529,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             bounded(self.client.async_get_ndns_info())
             if Source.NDNS in due
             else cached(previous.get("ndns", {})),
-            bounded(
-                self.client.async_get_ping_check_status(raise_on_failure=True)
-                if Source.WAN_STATUS in switches
-                else self.client.async_get_ping_check_status()
-            ),
+            bounded(self.client.async_get_ping_check_status(raise_on_failure=True)),
             bounded(self.client.async_get_ipsec_status())
             if Source.IPSEC in due
             else cached(previous.get("crypto_maps", {})),
@@ -627,8 +618,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         policies = dict_or_empty(ok("policies", reads.policies, previous.get("policies", {})))
         ndns_info = dict_or_empty(ok("ndns_info", reads.ndns_info, {}))
-        # Read every tick now: one failed read must not drop every WAN
-        # back to the link heuristic, so keep the last answer.
+        # Keep the last profile inventory to identify the affected WANs.
+        # Snapshot assembly uses the failure flag to avoid trusting its results.
         ping_check_failed = isinstance(reads.ping_check_status, BaseException)
         ping_check_status = dict_or_empty(
             ok(

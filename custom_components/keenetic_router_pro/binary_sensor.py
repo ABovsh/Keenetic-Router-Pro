@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import FIELD_CONNECTED, LINK_STATE_UP
 from .coordinator import KeeneticCoordinator
+from .coordinator_parts.fetching import OPTIONAL_FETCH_GRACE_ATTEMPTS
 from .entity import MeshEntity, ControllerEntity, WanEntity, CryptoMapEntity
 from .entity_setup import DynamicEntityTracker, register_dynamic_entities
 from .utils import coerce_int, iter_new_items
@@ -83,11 +84,9 @@ def _add_mesh_binary_sensors(
 class KeeneticWanConnectedSensor(WanEntity, BinarySensorEntity):
     """Per-WAN "Connected" sensor — true when the uplink is actually usable.
 
-    This is the signal behind the red "NO INTERNET ACCESS (PING CHECK)"
-    badge in the Keenetic web UI and the condition that drives failover
-    to a backup WAN. "Usable" here means: link up, global role, has a
-    routable public IP, and the router isn't reporting a session
-    failure. See api._derive_internet_access for the full logic.
+    Follow the router's ping check on monitored lines and use link and IP
+    evidence on unmonitored lines. Retain the last complete reading during
+    a brief gap in ping-check evidence.
     """
 
     _attr_has_entity_name = True
@@ -110,27 +109,34 @@ class KeeneticWanConnectedSensor(WanEntity, BinarySensorEntity):
         return "Connected"
 
     @property
+    def _ping_check_gap(self) -> dict[str, Any] | None:
+        return (self.coordinator.data or {}).get("_wan_ping_check_gaps", {}).get(self._wan_id)
+
+    @property
+    def _fingerprint_source(self) -> dict[str, Any] | None:
+        gap = self._ping_check_gap
+        return (gap["wan"] or {}) if gap is not None else self._wan
+
+    @property
     def available(self) -> bool:
         if not super().available:
             return False
-        wan = self._wan
-        if wan is None:
-            return False
-        # None means "pending / unknown" — surface as unavailable rather
-        # than silently flipping to False and triggering bogus outage
-        # automations.
-        return wan.get("internet_access") is not None
+        gap = self._ping_check_gap
+        wan = self._fingerprint_source
+        return bool(wan and wan.get("internet_access") is not None) and (
+            gap is None or gap["attempts"] <= OPTIONAL_FETCH_GRACE_ATTEMPTS
+        )
 
     @property
     def is_on(self) -> bool:
-        wan = self._wan
+        wan = self._fingerprint_source
         if wan is None:
             return False
         return bool(wan.get("internet_access"))
 
     @property
     def icon(self) -> str:
-        wan = self._wan
+        wan = self._fingerprint_source
         if wan and wan.get("internet_access"):
             return "mdi:web-check"
         if wan and wan.get("link_state") == LINK_STATE_UP:
@@ -139,7 +145,7 @@ class KeeneticWanConnectedSensor(WanEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        wan = self._wan
+        wan = self._fingerprint_source
         if not wan:
             return None
         attrs: dict[str, Any] = {

@@ -347,7 +347,7 @@ class _UpdateTierFakeClient:
     async def async_get_ndns_info(self) -> dict[str, Any]:
         return {}
 
-    async def async_get_ping_check_status(self) -> dict[str, Any]:
+    async def async_get_ping_check_status(self, *, raise_on_failure: bool = False) -> dict[str, Any]:
         return {}
 
     async def async_get_ipsec_status(self) -> dict[str, Any]:

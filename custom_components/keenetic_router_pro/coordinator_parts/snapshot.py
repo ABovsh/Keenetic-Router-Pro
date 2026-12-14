@@ -8,7 +8,12 @@ from typing import Any
 
 from ..utils import is_client_online
 from .derived import build_clients_by_mac, mesh_associations
-from .enrichment import carry_wan_samples, enrich_crypto_maps, enrich_wan_interfaces
+from .enrichment import (
+    carry_wan_samples,
+    enrich_crypto_maps,
+    enrich_wan_interfaces,
+    resolve_wan_observations,
+)
 from .refresh import Source
 
 
@@ -101,12 +106,14 @@ def _assemble_snapshot(
     cached: dict[str, Any],
     merged_system: dict[str, Any],
     client_stats: dict[str, Any],
-    wan_observation_fresh: bool,
+    wan_interfaces_fresh: bool,
     clock: Callable[[], float],
 ) -> dict[str, Any]:
     """Enrich current data and derive indexes and events for the snapshot."""
     wan_interfaces = links.wan_interfaces
     if Source.INTERFACE_STATS in due and not links.interface_stats_failed:
+        if links.wan_interfaces_failed:
+            wan_interfaces = [dict(wan) for wan in wan_interfaces]
         now_ts = clock()
         wan_interfaces, wan_by_id = enrich_wan_interfaces(
             wan_interfaces,
@@ -121,6 +128,11 @@ def _assemble_snapshot(
             primary.ping_check_status,
             previous.get("wan_interfaces", []),
         )
+    wan_observations = resolve_wan_observations(
+        wan_by_id, previous,
+        ping_check_failed=primary.ping_check_failed,
+        interfaces_fresh=wan_interfaces_fresh,
+    )
 
     if Source.IPSEC in due:
         now_ts = clock()
@@ -204,7 +216,7 @@ def _assemble_snapshot(
         "clients_by_mac": clients_by_mac,
         "wan_status": links.wan_status,
         "wan_interfaces": wan_interfaces,
-        "wan_observation_fresh": wan_observation_fresh,
+        **wan_observations,
         "wan_by_id": wan_by_id,
         "mesh_nodes": mesh_nodes,
         "mesh_nodes_fresh": primary.mesh_nodes_fresh,
