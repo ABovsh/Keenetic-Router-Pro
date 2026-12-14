@@ -180,7 +180,8 @@ async def test_default_route_distinguishes_absence_ambiguity_and_stale_evidence(
     interfaces[provider]["defaultgw"] = True
     await _route_tick(coordinator)
     sensor._handle_coordinator_update()
-    assert sensor.available and sensor.native_value == "multiple_defaults"
+    assert sensor.available
+    assert sensor.native_value == "multiple_defaults"
     assert coordinator.data["active_wan"] == provider
     assert coordinator.data["wan_failover"] == {"from": "Wireguard2", "to": provider}
     assert coordinator.data.get("wan_failover_classification") is None
@@ -193,7 +194,8 @@ async def test_default_route_distinguishes_absence_ambiguity_and_stale_evidence(
     interfaces[provider]["defaultgw"] = interfaces["Wireguard2"]["defaultgw"] = False
     await _route_tick(coordinator)
     sensor._handle_coordinator_update()
-    assert sensor.available and sensor.native_value == "no_route"
+    assert sensor.available
+    assert sensor.native_value == "no_route"
     assert writer.call_count == 2
 
     del interfaces[provider]["defaultgw"], interfaces["Wireguard2"]["defaultgw"]

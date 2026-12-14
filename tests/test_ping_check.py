@@ -209,7 +209,8 @@ async def test_scheduled_ping_check_gaps_pause_only_affected_clocks(
     session.status[_PING] = 503
     session.payloads["show/interface"][_WAN]["address"] = "203.0.113.11/32"
     await poll()
-    assert main.available and main.is_on is False
+    assert main.available
+    assert main.is_on is False
     assert main.extra_state_attributes == initial_attrs
     assert main_down._down_since is None
     assert internet_down._down_since is None
@@ -225,12 +226,14 @@ async def test_scheduled_ping_check_gaps_pause_only_affected_clocks(
     session.status[_PING] = 503
     for _ in range(3):
         await poll()
-        assert main.available and main.is_on is False
+        assert main.available
+        assert main.is_on is False
     assert main_down.native_value == 60
     await poll()
     assert not main.available
     assert main_writes == [False, None]
-    assert backup.available and backup.is_on is backup_up
+    assert backup.available
+    assert backup.is_on is backup_up
 
     del session.status[_PING]
     session.payloads[_PING] = {"pingcheck": [_profile("pass")]}
@@ -270,13 +273,15 @@ async def test_confirmed_no_profile_uses_link_and_ip(keenetic_entry, unsupported
     session.payloads[_PING] = {"pingcheck": [_profile("fail")]}
     await _tick(coordinator, session)
     sensor = KeeneticWanConnectedSensor(coordinator, keenetic_entry, _WAN)
-    assert sensor.available and sensor.is_on is False
+    assert sensor.available
+    assert sensor.is_on is False
 
     session.payloads[_PING] = {"pingcheck": []}
     if unsupported:
         session.status[_PING] = 404
     await _tick(coordinator, session)
-    assert sensor.available and sensor.is_on
+    assert sensor.available
+    assert sensor.is_on
     assert sensor.extra_state_attributes["source"] == "heuristic"
     reads = await _tick(coordinator, session)
     assert any(request[1].endswith(_PING) for request in reads) is not unsupported
@@ -293,17 +298,20 @@ async def test_pending_profile_is_uncertain_but_definitive_failure_wins(keenetic
 
     session.payloads[_PING] = {"pingcheck": [pending, _profile("fail", name="live")]}
     await _tick(coordinator, session)
-    assert sensor.available and sensor.is_on is False
+    assert sensor.available
+    assert sensor.is_on is False
     assert sensor.extra_state_attributes["check_profile"] == "live"
 
     session.payloads[_PING] = {"pingcheck": [pending, ignored]}
     await _tick(coordinator, session)
-    assert sensor.available and sensor.is_on is False
+    assert sensor.available
+    assert sensor.is_on is False
     assert sensor.extra_state_attributes["check_profile"] == "live"
 
     session.payloads[_PING] = {"pingcheck": [ignored]}
     await _tick(coordinator, session)
-    assert sensor.available and sensor.is_on
+    assert sensor.available
+    assert sensor.is_on
     assert sensor.extra_state_attributes["source"] == "heuristic"
     assert coordinator.data["ping_check_status"][_WAN]["ignored_profiles"] == ["test"]
 
@@ -320,7 +328,8 @@ async def test_physical_link_loss_wins_during_ping_check_grace(
     session.status[_PING] = 503
     coordinator._refresh_count = 7
     assert await _tick(coordinator, session) == _expected(False, "fast")
-    assert sensor.available and sensor.is_on
+    assert sensor.available
+    assert sensor.is_on
 
     if confirm:
         await _write(switch, session, True)
@@ -328,4 +337,5 @@ async def test_physical_link_loss_wins_during_ping_check_grace(
     coordinator._refresh_count = 7
     expected = _confirming_reads(False, "wan") if confirm else _expected(False, "fast")
     assert await _tick(coordinator, session) == expected
-    assert sensor.available and sensor.is_on is False
+    assert sensor.available
+    assert sensor.is_on is False
