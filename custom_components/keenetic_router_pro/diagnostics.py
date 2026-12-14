@@ -221,11 +221,16 @@ def _health(coordinator: Any, client: Any) -> dict[str, Any]:
     source = coordinator if coordinator is not None else None
     api = getattr(source, "client", None) or client
     interval = getattr(source, "update_interval", None)
+    observation = getattr(source, "router_observation", None)
     return {
         "last_update_success": getattr(source, "last_update_success", None),
         "refresh_count": getattr(source, "_refresh_count", None),
         "update_interval_seconds": (
             interval.total_seconds() if interval is not None else None
+        ),
+        "router_observation": (
+            {"state": observation.state, "reason": observation.reason}
+            if observation is not None else None
         ),
         "capabilities": {
             name: getattr(api, attr, None) for name, attr in _CAPABILITY_ATTRS.items()
@@ -266,6 +271,8 @@ async def async_get_config_entry_diagnostics(
     result = async_redact_data(payload, TO_REDACT)
     snapshot = result["coordinator_data"]
     if isinstance(snapshot, dict):
+        if "default_route" in snapshot:
+            snapshot["default_route"] = async_redact_data(snapshot["default_route"], {"label"})
         for key in ("vpn_tunnels", "wireguard"):
             section = snapshot.get(key)
             if isinstance(section, dict) and "profiles" in section:

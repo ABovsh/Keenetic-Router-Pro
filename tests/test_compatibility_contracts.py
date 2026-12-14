@@ -62,6 +62,8 @@ EXPECTED_COORDINATOR_KEYS = {
     "disconnected_clients",
     "active_wan",
     "wan_failover",
+    "default_route",
+    "wan_failover_classification",
 }
 
 FACADE_METHODS = (

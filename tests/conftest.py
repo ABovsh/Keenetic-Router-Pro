@@ -35,6 +35,12 @@ class _AttrEnum:
 class _Entity:
     """Base stand-in for Home Assistant entity classes."""
 
+    async def async_added_to_hass(self) -> None:
+        """Mirror the HA entity setup hook."""
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Mirror the HA entity teardown hook."""
+
     def async_write_ha_state(self) -> None:
         """Mirror the HA entity write hook for control-entity tests."""
 

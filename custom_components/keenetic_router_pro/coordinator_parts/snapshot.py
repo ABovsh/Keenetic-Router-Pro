@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..utils import is_client_online
-from .derived import build_clients_by_mac, mesh_associations
+from .derived import build_clients_by_mac, classify_wan_failover, mesh_associations
 from .enrichment import (
     carry_wan_samples,
     enrich_crypto_maps,
@@ -46,6 +46,7 @@ class _InterfaceData:
     """Resolved interface data and the outcomes of its reads."""
 
     fingerprint: tuple
+    default_route: dict[str, str]
     wifi: list[Any]
     wireguard: list[Any]
     vpn_tunnels: list[Any]
@@ -238,4 +239,8 @@ def _assemble_snapshot(
         "disconnected_clients": disconnected_macs,
         "active_wan": active_wan,
         "wan_failover": wan_failover,
+        "default_route": links.default_route,
+        "wan_failover_classification": classify_wan_failover(
+            wan_failover, previous.get("default_route", {}), links.default_route
+        ),
     }

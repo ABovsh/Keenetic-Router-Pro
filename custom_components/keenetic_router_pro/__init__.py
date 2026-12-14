@@ -620,10 +620,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.info(
                 "WAN failover: %s -> %s", failover.get("from"), failover.get("to")
             )
-            hass.bus.async_fire(
-                EVENT_WAN_FAILOVER,
-                {"device_id": _router_device_id(hass, entry), **failover},
-            )
+            event_data = {"device_id": _router_device_id(hass, entry), **failover}
+            if classification := coordinator.data.get("wan_failover_classification"):
+                event_data["classification"] = classification
+            hass.bus.async_fire(EVENT_WAN_FAILOVER, event_data)
 
     # async_add_listener returns an unsubscribe callable. Without
     # registering it via entry.async_on_unload, every reload of the

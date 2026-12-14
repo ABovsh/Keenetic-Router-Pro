@@ -4,7 +4,100 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..api.helpers import iface_label
+from ..api.parsers.wan import is_ranked_wan_interface
+from ..const import TRUTHY_STRINGS, VPN_INTERFACE_TYPES
 from ..utils import coerce_byte_count, coerce_int, is_client_online, normalize_mac
+
+
+def _default_flag(value: Any) -> bool | None:
+    """Keep a missing or malformed default flag distinct from explicit false."""
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in TRUTHY_STRINGS:
+            return True
+        if token in ("false", "no", "0", "off", "down", "offline"):
+            return False
+    elif isinstance(value, (bool, int)) and value in (0, 1):
+        return bool(value)
+    return None
+
+
+def resolve_default_route(interfaces: list[dict[str, Any]]) -> dict[str, str]:
+    """Describe the default route from the raw interface observation."""
+    by_id = {}
+    defaults = set()
+    seen_negative = incomplete = False
+    for row in interfaces:
+        flag = _default_flag(row.get("defaultgw"))
+        iface_id = row.get("id") or row.get("interface-name")
+        if isinstance(iface_id, str) and iface_id:
+            if iface_id in by_id and row != by_id[iface_id]:
+                return {}
+            by_id[iface_id] = row
+        elif flag is True:
+            return {}
+        if flag is True:
+            defaults.add(iface_id)
+        elif flag is False:
+            seen_negative = True
+        elif "defaultgw" in row or is_ranked_wan_interface(row):
+            incomplete = True
+
+    if len(defaults) > 1:
+        return {"state": "multiple_defaults"}
+    if not defaults:
+        return {"state": "no_route"} if seen_negative and not incomplete else {}
+
+    iface_id = defaults.pop()
+    row = by_id[iface_id]
+    is_tunnel = str(row.get("type") or "").lower() in VPN_INTERFACE_TYPES
+    route = {
+        "state": iface_id,
+        "kind": "tunnel" if is_tunnel else "provider",
+        "label": iface_label(row, iface_id)[:80],
+    }
+    if not is_tunnel:
+        route["provider_id"] = iface_id
+        return route
+
+    visited = {iface_id}
+    underlying = row.get("underlying") or row.get("via")
+    while isinstance(underlying, str) and underlying not in visited:
+        row = by_id.get(underlying)
+        if row is None:
+            break
+        if is_ranked_wan_interface(row) and (
+            str(row.get("type") or "").lower() not in VPN_INTERFACE_TYPES
+        ):
+            route["provider_id"] = underlying
+            break
+        visited.add(underlying)
+        underlying = row.get("underlying") or row.get("via")
+    return route
+
+
+def classify_wan_failover(
+    failover: dict[str, str | None] | None,
+    previous: dict[str, str],
+    current: dict[str, str],
+) -> str | None:
+    """Classify an existing event only when both its endpoints are observed."""
+    if failover is None:
+        return None
+    for key, route in (("from", previous), ("to", current)):
+        endpoint = failover[key]
+        if endpoint is None:
+            if route != {"state": "no_route"}:
+                return None
+        elif not route.get("kind") or route.get("state") != endpoint:
+            return None
+
+    if failover["from"] is None:
+        return "restoration"
+    if failover["to"] is None:
+        return "loss"
+    return "switch"
 
 
 def counter_rate_bytes_per_second(

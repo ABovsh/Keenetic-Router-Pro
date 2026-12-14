@@ -118,3 +118,19 @@ async def test_retry_exceeding_its_own_fresh_window_still_times_out() -> None:
 
     with pytest.raises(KeeneticApiError):
         await client.async_get_system_info()
+
+
+async def test_post_with_timed_out_reply_is_never_replayed() -> None:
+    class _LostReply(_Response):
+        async def json(self):
+            raise TimeoutError
+
+    session = _Session([_Response(), _LostReply()])
+    client = KeeneticClient(TEST_HOST, TEST_USERNAME, TEST_PASSWORD)
+    await client.async_start(session)
+
+    with pytest.raises(KeeneticApiError, match="Timeout"):
+        await client._request("POST", "/rci/parse", json=[{"command": "show system"}])
+
+    assert len(session.seen) == 2  # initial auth and one POST
+    assert session.open_responses == []

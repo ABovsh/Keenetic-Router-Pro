@@ -140,6 +140,17 @@
       "wan_failover_count": {
         "name": "WAN Failover Count"
       },
+      "default_route": {
+        "name": "Default route"
+      },
+      "router_observation": {
+        "name": "Router observation",
+        "state": {
+          "current": "Current",
+          "delayed": "Delayed",
+          "unreachable": "Unreachable"
+        }
+      },
       "wan_downtime": {
         "name": "Internet Downtime"
       }
