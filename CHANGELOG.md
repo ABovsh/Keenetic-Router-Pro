@@ -8,18 +8,18 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
-## Unreleased
+## 2.1.0
 
-### Improvements
+### ✨ New
 
-- **Default route** shows which interface holds the default route, and WAN failover events label confirmed switches, losses and restorations.
-- **Router observation** shows when Home Assistant's view of a router is current, delayed or unreachable.
-- Administrators can read the latest hotspot client observation through the Get client snapshot action without starting another router session.
+- **Default route shows which uplink carries your traffic.** The sensor names the interface that holds the default route, and WAN failover events say whether they are a confirmed switch, a loss or a restoration.
+- **Router observation shows whether Home Assistant's view of a router is up to date.** The diagnostic sensor reads current, delayed or unreachable.
+- **Administrators can read the latest hotspot client list without another router sign-in.** The Get client snapshot action returns the integration's most recent observation.
 
 ### 🐛 Fixed
 
-- An expired router session renews once for overlapping requests, even when their authentication errors arrive late.
-- Failed ping-check reads hold the last WAN Connected state for up to three polls and pause downtime accounting wherever connectivity is uncertain.
+- **A failed ping check no longer looks like the internet came back.** WAN Connected keeps its last state for up to three refreshes, and downtime counting pauses wherever connectivity is uncertain.
+- **An expired router session is renewed once.** Overlapping requests share one new sign-in, even when their authentication errors arrive late.
 - **Bandwidth Limit shows the router's value when it differs from the one you set.** If the router does not apply the new limit, or it is changed in the router's web interface right after, the entity switches to the router's value within two refreshes, including for clients that are currently idle.
 - **Connection Policy re-reads the router after a failed change.** When a policy change fails partway, the dropdown is refreshed from the router right away instead of showing the old policy for up to three minutes.
 
