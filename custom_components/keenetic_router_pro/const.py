@@ -4,6 +4,10 @@ DOMAIN = "keenetic_router_pro"
 DEFAULT_PORT = 100
 DEFAULT_SSL = False
 FAST_SCAN_INTERVAL = 60
+DEFAULT_REQUEST_TIMEOUT = 25
+ROUTER_OBSERVATION_CURRENT = "current"
+ROUTER_OBSERVATION_DELAYED = "delayed"
+ROUTER_OBSERVATION_UNREACHABLE = "unreachable"
 FIRMWARE_UPDATE_POLL_S = 10
 FIRMWARE_UPDATE_WINDOW_S = 15 * 60
 
@@ -59,6 +63,9 @@ IPSEC_STATE_ESTABLISHED = "PHASE2_ESTABLISHED"
 # Truthy strings accepted from router payloads (Keenetic firmware mixes
 # booleans, "true"/"false" strings, and link/up/online for the same field).
 TRUTHY_STRINGS = ("true", "yes", "1", "up", "online")
+VPN_INTERFACE_TYPES = frozenset(
+    ("wireguard", "openvpn", "ipsec", "l2tp", "pptp", "sstp", "zerotier", "tor")
+)
 
 # Link/interface state strings reported by /rci/show/interface for the
 # ``state`` field. Used across api/domains/* and entity/sensor modules.

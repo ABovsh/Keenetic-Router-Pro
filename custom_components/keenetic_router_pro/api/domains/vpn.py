@@ -13,6 +13,7 @@ from ...const import (
     INTERFACE_CONF_DISABLED,
     LINK_STATE_DOWN,
     LINK_STATE_UP,
+    VPN_INTERFACE_TYPES,
 )
 from ...utils import coerce_byte_count, first_present
 from ..errors import KeeneticApiError
@@ -157,22 +158,11 @@ class VpnMixin:
                 interfaces = await self.async_get_interfaces()
             iface_list = _normalize_interfaces(interfaces)
 
-        VPN_TYPES = {
-            "wireguard",
-            "openvpn",
-            "ipsec",
-            "l2tp",
-            "pptp",
-            "sstp",
-            "zerotier",
-            "tor",
-        }
-
         profiles: dict[str, dict[str, Any]] = {}
 
         for item in iface_list:
             itype = str(item.get("type") or "").lower()
-            if itype not in VPN_TYPES:
+            if itype not in VPN_INTERFACE_TYPES:
                 continue
 
             iface_id = (

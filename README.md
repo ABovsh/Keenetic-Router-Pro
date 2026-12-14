@@ -5,7 +5,7 @@
 <p align="center">Know when your internet switches providers, when a device comes home,<br>and when a mesh extender goes offline. All from Home Assistant.</p>
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ABovsh&repository=Keenetic-Router-Pro&category=integration)
-![Version](https://img.shields.io/badge/version-2.0.0-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.1.0-blue?style=for-the-badge)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.5%2B-41BDF5?style=for-the-badge&logo=home-assistant)
 
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=ABovsh_Keenetic-Router-Pro&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ABovsh_Keenetic-Router-Pro)
@@ -31,7 +31,7 @@ there is no cloud dependency and no extra Python package to install.
 
 - **Every uplink as its own device:** provider, role (main or backup), public IP, uptime, traffic and live throughput.
 - **Real internet checks:** **Connected** follows the router's ping check where one is set up, otherwise link and IP state, so a line that is up without internet can show as disconnected.
-- **Failover tracking:** **WAN Status**, **WAN Failover Count** and a device trigger when the router switches to another uplink.
+- **Failover tracking:** **WAN Status**, **Default route**, **WAN Failover Count** and a device trigger for route changes.
 - **Downtime per provider:** each uplink's **Downtime** and the router's **Internet Downtime** (no uplink had internet) add up over time, so you can compare providers by month.
 - **Turn an uplink on or off** with its **Enabled** switch, for example to test a backup line.
 
@@ -161,9 +161,15 @@ In Home Assistant, choose **KeenDNS protected web app** and enter the app hostna
 2. Select your router and choose **switches to a different WAN**.
 3. Add a notification action for your phone and save.
 
+**Default route** shows the controller's observed default interface ID, with the route kind, its label and a provider ID when the router reports a binding. It applies to the controller's default route. Per-client policies can select other paths. The sensor shows `no_route` for confirmed absence, `multiple_defaults` for multiple reported defaults and `unavailable` when route evidence is missing. **WAN Failover Count** counts route changes. The existing WAN failover event can include `classification` with `switch`, `loss` or `restoration` when both endpoints are confirmed.
+
 **See which provider had the most downtime**
 
-Add each uplink's **Downtime** sensor to a statistics card and compare the change over the same month. **Internet Downtime** measures how long *all* uplinks lacked internet. Time when Home Assistant couldn't read the router is not counted.
+Add each uplink's **Downtime** sensor to a statistics card and compare the change over the same month. **Internet Downtime** measures how long all enabled uplinks lacked internet. Time when Home Assistant couldn't read the router is not counted.
+
+When a configured ping check cannot be read or is pending, **Connected** holds its last state and attributes for up to three polls, then becomes `unavailable`. It starts `unavailable` if there is no prior result. A reported link loss or failed check still turns it off immediately. Downtime skips intervals with uncertain connectivity. In templates, check availability before treating **Connected** as on or off.
+
+**Router observation** is a diagnostic sensor for each controller. It shows `current` after valid system and interface reads, `delayed` when either read is missing or invalid or a refresh stalls, and `unreachable` when both critical reads lose transport and the retry grace window has expired. Use it alongside **Connected** in remote-site alerts.
 
 ## Options
 
@@ -205,7 +211,7 @@ Entity IDs start with the device name, for example `sensor.keenetic_giga_cpu_loa
 
 | Device | Main entities |
 | --- | --- |
-| **Router** | CPU Load, Memory Usage, Uptime, WAN Status, PPPoE Uptime, WAN Failover Count, Internet Downtime, Total Connected Clients, Connected Clients, Clients, Mesh System State, Port 0…n, LAN/WAN RX/TX, Wi-Fi 2.4/5 GHz Temperature and RX/TX, Wi-Fi network switches, WireGuard tunnel uptime and RX/TX, Update available, Firmware Update, Reboot Router |
+| **Router** | CPU Load, Memory Usage, Uptime, WAN Status, Default route, Router observation, PPPoE Uptime, WAN Failover Count, Internet Downtime, Total Connected Clients, Connected Clients, Clients, Mesh System State, Port 0…n, LAN/WAN RX/TX, Wi-Fi 2.4/5 GHz Temperature and RX/TX, Wi-Fi network switches, WireGuard tunnel uptime and RX/TX, Update available, Firmware Update, Reboot Router |
 | **Uplink (WAN)**, including a VPN tunnel used as an uplink | Connected, Provider, Role, Interface, Public IP, Uptime, Downtime, RX/TX Bytes, RX/TX Throughput, Enabled switch |
 | **Other VPN tunnel** | Enabled switch; WireGuard uptime and RX/TX appear on the router device |
 | **IPsec tunnel** | Connected, Tunnel state, IKE state, RX/TX Bytes, RX/TX Throughput, on/off switch |

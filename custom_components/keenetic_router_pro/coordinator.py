@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -15,12 +15,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import KeeneticClient
 from .api.helpers import _is_endpoint_missing, _normalize_interfaces
-from .const import DOMAIN, FAST_SCAN_INTERVAL
+from .const import DEFAULT_REQUEST_TIMEOUT, DOMAIN, FAST_SCAN_INTERVAL
 from .coordinator_parts.derived import (
     carry_firmware_available,
     counter_rate_bytes_per_second,
     mesh_associations,
     real_client_macs,
+    resolve_default_route,
 )
 from .coordinator_parts.fetching import (
     FetchFailure,
@@ -29,6 +30,7 @@ from .coordinator_parts.fetching import (
     next_backoff_interval,
     ok_or_default,
 )
+from .coordinator_parts.observation import RouterObservation
 from .coordinator_parts.payloads import (
     dict_or_empty,
     list_or_empty,
@@ -125,7 +127,11 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name="keenetic_router_pro",
             update_interval=timedelta(seconds=FAST_SCAN_INTERVAL),
         )
+        self.hotspot_observation: tuple[str, list[dict[str, Any]]] | None = None
         self.client = client
+        self.router_observation = RouterObservation(
+            getattr(client, "_request_timeout", DEFAULT_REQUEST_TIMEOUT)
+        )
         self._refresh_count = 0
         # Set from the config entry by __init__/async_update_listener. When a
         # user wants no client data at all, ``show/ip/hotspot`` — the largest
@@ -345,6 +351,12 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             reads = await self._read_primary(
                 plan, previous, previous_sys, bounded, failed_fetches, ok
             )
+            if not isinstance(reads.system, asyncio.CancelledError) and not isinstance(
+                reads.interfaces, asyncio.CancelledError
+            ):
+                self.router_observation.observe(
+                    reads.system, reads.interfaces, getattr(self, "_critical_fail_streak", 0)
+                )
             mesh_nodes = await self._read_mesh(due, reads.clients, previous, bounded)
             primary = self._resolve_primary(due, reads, mesh_nodes, previous, previous_sys, ok)
 
@@ -380,7 +392,10 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             client_stats = self.client.summarize_client_stats(primary.clients)
             merged_system = _merge_system(primary, previous_sys, due)
-            links = await self._read_interfaces(due, primary.interfaces, previous, bounded, ok)
+            links = await self._read_interfaces(
+                due, primary.interfaces, previous, bounded, ok,
+                interfaces_fresh=not isinstance(reads.interfaces, BaseException),
+            )
 
             if failed_fetches:
                 _LOGGER.warning(
@@ -390,12 +405,6 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ", ".join(failure.name for failure in failed_fetches),
                 )
 
-            # Carried WAN values alone are insufficient to detect a fresh outage.
-            wan_observation_fresh = (
-                critical_decision.action == "ok"
-                and not links.wan_interfaces_failed
-                and not primary.ping_check_failed
-            )
             snapshot = _assemble_snapshot(
                 primary,
                 links,
@@ -404,7 +413,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 cached=previous,
                 merged_system=merged_system,
                 client_stats=client_stats,
-                wan_observation_fresh=wan_observation_fresh,
+                wan_interfaces_fresh=critical_decision.action == "ok"
+                and not links.wan_interfaces_failed,
                 clock=asyncio.get_running_loop().time,
             )
 
@@ -456,6 +466,9 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     source for source, _generation in pending.switches
                     if _SWITCH_READ_FAILURES[source].isdisjoint(failed)
                 }
+
+            if Source.HOSTS in due and not reads.clients_stale and reads.clients:
+                self.hotspot_observation = (datetime.now(UTC).isoformat(), reads.clients)
 
             snapshot["new_clients"] = (
                 self._observe_hotspot_clients(snapshot["clients_by_mac"])
@@ -530,11 +543,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             bounded(self.client.async_get_ndns_info())
             if Source.NDNS in due
             else cached(previous.get("ndns", {})),
-            bounded(
-                self.client.async_get_ping_check_status(raise_on_failure=True)
-                if Source.WAN_STATUS in switches
-                else self.client.async_get_ping_check_status()
-            ),
+            bounded(self.client.async_get_ping_check_status(raise_on_failure=True)),
             bounded(self.client.async_get_ipsec_status())
             if Source.IPSEC in due
             else cached(previous.get("crypto_maps", {})),
@@ -623,8 +632,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         policies = dict_or_empty(ok("policies", reads.policies, previous.get("policies", {})))
         ndns_info = dict_or_empty(ok("ndns_info", reads.ndns_info, {}))
-        # Read every tick now: one failed read must not drop every WAN
-        # back to the link heuristic, so keep the last answer.
+        # Keep the last profile inventory to identify the affected WANs.
+        # Snapshot assembly uses the failure flag to avoid trusting its results.
         ping_check_failed = isinstance(reads.ping_check_status, BaseException)
         ping_check_status = dict_or_empty(
             ok(
@@ -690,6 +699,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         previous: dict[str, Any],
         bounded: _Bounded,
         ok: Callable[..., Any],
+        *,
+        interfaces_fresh: bool,
     ) -> _InterfaceData:
         """Read interface projections and statistics with one normalized interface list."""
         interface_stats_due = Source.INTERFACE_STATS in due
@@ -772,6 +783,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             interface_stats = previous.get("interface_stats", {})
         return _InterfaceData(
             fingerprint=iface_fp,
+            default_route=resolve_default_route(iface_list) if interfaces_fresh else {},
             wifi=wifi,
             wireguard=wireguard,
             vpn_tunnels=vpn_tunnels,

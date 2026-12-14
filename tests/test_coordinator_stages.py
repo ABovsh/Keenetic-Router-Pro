@@ -122,7 +122,7 @@ class StageFixtureClient:
         self._record_call("ndns")
         return deepcopy(self.ndns_info)
 
-    async def async_get_ping_check_status(self) -> dict[str, Any]:
+    async def async_get_ping_check_status(self, *, raise_on_failure: bool = False) -> dict[str, Any]:
         self._record_call("ping_check")
         return deepcopy(self.ping_check)
 
@@ -565,12 +565,14 @@ async def test_coordinator_wan_ping_check_false_overrides_internet_access() -> N
     assert data["wan_by_id"]["PPPoE0"]["internet_access"] is False
 
 
-async def test_coordinator_wan_ping_check_none_keeps_heuristic_access() -> None:
+async def test_coordinator_pending_ping_check_has_no_fresh_wan_observation() -> None:
     client = StageFixtureClient()
+    client.wan_interfaces[1]["link_state"] = "up"
 
     data = await _updated_data(_coordinator(client))
 
-    assert data["wan_by_id"]["Wireguard0"]["internet_access"] is True
+    assert data["wan_by_id"]["Wireguard0"]["internet_access"] is None
+    assert not data["wan_observation_fresh_by_id"]["Wireguard0"]
 
 
 async def test_coordinator_wan_stats_aliases_publish_packet_counts() -> None:

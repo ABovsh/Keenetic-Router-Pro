@@ -9,8 +9,9 @@ import asyncio
 import base64
 import logging
 
-from ..const import DOMAIN
+from ..const import DEFAULT_REQUEST_TIMEOUT, DOMAIN
 from ..utils import mask_identifier
+from .auth import _AuthGeneration
 from .constants import RCI_ROOT, _RCI_PARSE_ERROR_RE
 from .errors import KeeneticApiError, KeeneticAuthError
 from .helpers import (
@@ -37,7 +38,7 @@ class _Transport:
         password: str,
         port: int = 100,
         ssl: bool = False,
-        request_timeout: int = 25,
+        request_timeout: int = DEFAULT_REQUEST_TIMEOUT,
         use_challenge_auth: bool = False,
     ) -> None:
         target = normalize_connection_target(host, port, ssl)
@@ -55,6 +56,8 @@ class _Transport:
         self._session: Optional[aiohttp.ClientSession] = None
         self._auth_header: Optional[Dict[str, str]] = None
         self._authenticated: bool = False
+        self._auth_generation = _AuthGeneration()
+        self._auth_task: asyncio.Task[None] | None = None
         self._node_auth_headers: dict[tuple[str, int], Dict[str, str]] = {}
 
         # NOTE: __repr__ is overridden below so that any accidental log of
@@ -171,6 +174,7 @@ class _Transport:
 
         url = f"{self._base}{path}"
         headers: Dict[str, str] = dict(self._auth_header or {})
+        generation = self._auth_generation
 
         _LOGGER.debug(
             "Keenetic request: %s %s on %s params=%s json=%s",
@@ -200,7 +204,6 @@ class _Transport:
                         # fresh timeout window below so a slow first
                         # attempt can't starve a recoverable retry.
                         await resp.read()
-                        self._authenticated = False
                     else:
                         return await self._handle_response(
                             resp, path, allow_text=allow_text
@@ -208,8 +211,9 @@ class _Transport:
 
             # Falls through only when the first attempt returned 401.
             async with asyncio.timeout(self._request_timeout):
-                await self._ensure_auth()
+                await self._ensure_auth(generation)
                 retry_headers: Dict[str, str] = dict(self._auth_header or {})
+                retry_generation = self._auth_generation
                 resp = await self._session.request(
                     method,
                     url,
@@ -219,7 +223,7 @@ class _Transport:
                 )
                 async with resp:
                     return await self._handle_response(
-                        resp, path, allow_text=allow_text
+                        resp, path, allow_text=allow_text, generation=retry_generation
                     )
         except asyncio.TimeoutError as err:
             raise KeeneticApiError(f"Timeout for {path}") from err
@@ -232,11 +236,13 @@ class _Transport:
         path: str,
         *,
         allow_text: bool = False,
+        generation: _AuthGeneration | None = None,
     ) -> Any:
         """Normalize an aiohttp response into JSON/text or a domain error."""
         if resp.status == 401:
             text = await resp.text()
-            self._authenticated = False
+            if not await self._invalidate_auth(generation or self._auth_generation):
+                raise KeeneticApiError(f"Superseded session rejected for {path}", status=401)
             raise KeeneticAuthError(
                 f"Authentication rejected for {path}: {_response_summary(text)}"
             )

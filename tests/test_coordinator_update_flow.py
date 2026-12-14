@@ -116,7 +116,7 @@ class FakeKeeneticClient:
     async def async_get_ndns_info(self) -> dict[str, Any]:
         return {"name": "router", "domain": "keenetic.pro"}
 
-    async def async_get_ping_check_status(self) -> dict[str, Any]:
+    async def async_get_ping_check_status(self, *, raise_on_failure: bool = False) -> dict[str, Any]:
         return self.ping_check
 
     async def async_get_ipsec_status(self) -> dict[str, Any]:
@@ -517,7 +517,7 @@ def test_coordinator_tolerates_malformed_optional_dict_payloads() -> None:
             "SKIP": "not-a-map",
         }
 
-    async def malformed_ping_check_status() -> list[Any]:
+    async def malformed_ping_check_status(*, raise_on_failure: bool = False) -> list[Any]:
         return ["not-a-dict"]
 
     client.async_get_ipsec_status = malformed_crypto_maps  # type: ignore[assignment]
@@ -727,3 +727,100 @@ def test_coordinator_fails_after_sustained_system_timeouts() -> None:
 
     with pytest.raises(UpdateFailed):
         asyncio.run(coordinator._async_update_data())
+
+
+async def test_router_observation_tracks_critical_evidence_and_preserves_backoff(monkeypatch, caplog):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.keenetic_router_pro.api import KeeneticApiError
+    from custom_components.keenetic_router_pro.diagnostics import _health
+    from custom_components.keenetic_router_pro.sensor import system
+
+    client = FakeKeeneticClient()
+    coordinator = KeeneticCoordinator(object(), client)
+    coordinator.update_interval = timedelta(seconds=60)
+    entry = SimpleNamespace(entry_id="site_a", title="Same site")
+    coordinator.data = await coordinator._async_update_data()
+    other = KeeneticCoordinator(object(), FakeKeeneticClient())
+    other.data = await other._async_update_data()
+    sensor_class = getattr(system, "KeeneticRouterObservationSensor", None)
+    assert sensor_class is not None
+    sensor = sensor_class(coordinator, entry)
+    other_sensor = sensor_class(other, SimpleNamespace(entry_id="site_b", title=entry.title))
+    writes = Mock(side_effect=lambda: changes.append(sensor.native_value))
+    changes = []
+    sensor.async_write_ha_state = writes
+    await sensor.async_added_to_hass()
+    assert sensor.native_value == "current"
+    assert other_sensor.unique_id != sensor.unique_id
+
+    get_interfaces = client.async_get_interfaces
+    get_system = client.async_get_system_info
+
+    async def no_reply():
+        try:
+            raise TimeoutError
+        except TimeoutError as error:
+            raise KeeneticApiError("timeout") from error
+
+    monkeypatch.setattr(client, "async_get_interfaces", AsyncMock(side_effect=no_reply))
+    coordinator.data = await coordinator._async_update_data()
+    assert sensor.native_value == "delayed"
+    assert coordinator.data["interfaces"] == client.interfaces
+    assert coordinator._critical_fail_streak == 1
+
+    monkeypatch.setattr(client, "async_get_system_info", AsyncMock(side_effect=no_reply))
+    for _ in range(2):
+        coordinator.data = await coordinator._async_update_data()
+        assert sensor.native_value == "delayed"
+        assert coordinator.update_interval.total_seconds() == 60
+    previous = coordinator.data
+    for expected in (60, 120, 120):
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+        coordinator.last_update_success = False
+        assert coordinator.update_interval.total_seconds() == expected
+        assert coordinator.data is previous
+        assert sensor.available
+        assert sensor.native_value == "unreachable"
+        assert other_sensor.native_value == "current"
+    assert [
+        record.message.split(";", 1)[0] for record in caplog.records
+        if record.message.startswith("Transient critical router fetch failure")
+    ] == [f"Transient critical router fetch failure {streak}/3" for streak in (1, 2, 3)]
+
+    monkeypatch.setattr(client, "async_get_system_info", get_system)
+    monkeypatch.setattr(client, "async_get_interfaces", get_interfaces)
+    coordinator.data = await coordinator._async_update_data()
+    assert sensor.native_value == "current"
+    assert coordinator.update_interval.total_seconds() == 60
+    assert changes == ["delayed", "unreachable", "current"]
+
+    monkeypatch.setattr(client, "async_get_system_info", AsyncMock(return_value={}))
+    with pytest.raises(UpdateFailed, match="Critical router payload empty"):
+        await coordinator._async_update_data()
+    assert sensor.native_value == "delayed"
+    assert _health(coordinator, client)["router_observation"]["reason"] == "invalid_response"
+    monkeypatch.setattr(client, "async_get_system_info", AsyncMock(return_value={"invalid": []}))
+    coordinator.data = await coordinator._async_update_data()
+    assert sensor.native_value == "delayed"
+
+    monkeypatch.setattr(client, "async_get_system_info", AsyncMock(
+        side_effect=KeeneticAuthError("rejected"),
+    ))
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    assert not sensor.available
+    assert sensor.native_value is None
+
+    monkeypatch.setattr(client, "async_get_system_info", get_system)
+    coordinator._refresh_count = 6
+    monkeypatch.setattr(client, "async_get_mesh_nodes", AsyncMock(side_effect=TimeoutError))
+    client.interfaces["PPPoE0"]["state"] = "down"
+    coordinator.data = await coordinator._async_update_data()
+    assert sensor.native_value == "current"
+    assert coordinator.data["wan_by_id"]["PPPoE0"]["internet_access"] is False
+    client.async_get_mesh_nodes.assert_awaited_once()
+    assert changes == ["delayed", "unreachable", "current", "delayed", None, "current"]
+    await sensor.async_will_remove_from_hass()

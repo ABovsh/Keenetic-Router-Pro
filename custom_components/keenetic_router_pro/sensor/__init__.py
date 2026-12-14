@@ -23,9 +23,11 @@ PARALLEL_UPDATES = 0
 from .system import (
     KeeneticCpuLoadSensor,
     KeeneticMemoryUsageSensor,
+    KeeneticRouterObservationSensor,
     KeeneticUptimeSensor,
 )
 from .network import (
+    KeeneticDefaultRouteSensor,
     KeeneticWanStatusSensor,
     KeeneticPppoeUptimeSensor,
     KeeneticMainPortSensor,
@@ -105,6 +107,8 @@ async def async_setup_entry(
         [
             KeeneticCpuLoadSensor(coordinator, entry),
             KeeneticWanFailoverCountSensor(coordinator, entry),
+            KeeneticDefaultRouteSensor(coordinator, entry),
+            KeeneticRouterObservationSensor(coordinator, entry),
             KeeneticWanDowntimeSensor(coordinator, entry),
             KeeneticMemoryUsageSensor(coordinator, entry),
             KeeneticUptimeSensor(coordinator, entry),

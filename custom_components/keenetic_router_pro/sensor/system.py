@@ -3,13 +3,64 @@
 from __future__ import annotations
 
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory
 
+from ..const import (
+    ROUTER_OBSERVATION_CURRENT,
+    ROUTER_OBSERVATION_DELAYED,
+    ROUTER_OBSERVATION_UNREACHABLE,
+)
 from ..coordinator import KeeneticCoordinator
-from ..entity import ControllerEntity, DeadbandMixin, UptimeMixin
+from ..entity import ControllerEntity, DeadbandMixin, UptimeMixin, _FingerprintedCoordinatorEntity
 from ..utils import coerce_float, coerce_seconds, parse_memory_fraction
+
+
+class KeeneticRouterObservationSensor(_FingerprintedCoordinatorEntity, ControllerEntity, SensorEntity):
+    """Report the freshness of Home Assistant's observations of the router."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "router_observation"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = [
+        ROUTER_OBSERVATION_CURRENT, ROUTER_OBSERVATION_DELAYED, ROUTER_OBSERVATION_UNREACHABLE,
+    ]
+    _removed = False
+
+    def __init__(self, coordinator: KeeneticCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry.entry_id, entry.title)
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._entry_id}_router_observation"
+
+    @property
+    def native_value(self) -> str | None:
+        return None if self._removed else self.coordinator.router_observation.state
+
+    @property
+    def available(self) -> bool:
+        return self.native_value is not None
+
+    @property
+    def _fingerprint_source(self) -> dict:
+        return {"state": self.native_value}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._removed = False
+        self._last_fingerprint = self._fingerprint_source
+        self._last_available = self.available
+        self._remove_observation_listener = self.coordinator.router_observation.async_add_listener(
+            self._handle_coordinator_update
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._removed = True
+        self._remove_observation_listener()
+        await super().async_will_remove_from_hass()
 
 
 class KeeneticCpuLoadSensor(DeadbandMixin, ControllerEntity, SensorEntity):

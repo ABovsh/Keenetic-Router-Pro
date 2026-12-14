@@ -18,6 +18,7 @@ from ...utils import (
     mask_identifier,
     normalize_mesh_node_address,
 )
+from ..auth import _AuthGeneration
 from ..constants import RCI_ROOT, _RCI_PARSE_ERROR_RE
 from ..errors import KeeneticApiError, KeeneticAuthError
 from ..helpers import (
@@ -318,6 +319,7 @@ class SystemMixin:
 
         url = f"{base}{RCI_ROOT}/{endpoint}"
         for retry in (False, True):
+            generation = self._auth_generation if auth_key is None else None
             async with (
                 asyncio.timeout(self._request_timeout),
                 await self._session.post(url, json=payload, headers=headers, allow_redirects=False) as response,
@@ -325,20 +327,22 @@ class SystemMixin:
                 if response.status != 401:
                     await self._check_firmware_response(response)
                     return
-                if auth_key is None:
-                    self._authenticated = False
-                else:
+                if auth_key is not None:
                     self._node_auth_headers.pop(auth_key, None)
 
             if retry:
+                if generation is not None:
+                    await self._invalidate_auth(generation)
                 raise HomeAssistantError(_FIRMWARE_AUTH_REJECTED)
-            headers = await self._firmware_auth_headers(auth_key)
+            headers = await self._firmware_auth_headers(auth_key, generation)
 
-    async def _firmware_auth_headers(self, auth_key: tuple[str, int] | None) -> dict[str, str]:
+    async def _firmware_auth_headers(
+        self, auth_key: tuple[str, int] | None, rejected: _AuthGeneration | None = None,
+    ) -> dict[str, str]:
         """Get credentials before sending or retrying a firmware command."""
         try:
             if auth_key is None:
-                await self._ensure_auth()
+                await self._ensure_auth(rejected)
                 return dict(self._auth_header or {})
             headers = await self._authenticate_to_node(*auth_key)
         except (KeeneticApiError, aiohttp.ClientError, TimeoutError) as err:

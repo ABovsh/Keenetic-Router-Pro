@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Dict
 
 import aiohttp
@@ -25,6 +26,20 @@ _RCI_BLOCKED_MESSAGE = (
     "The router refuses RCI on this address and port (KeeneticOS 5.1.9+ "
     "closed access through 127.0.0.1:79); use the router web address instead"
 )
+
+
+@dataclass(slots=True)
+class _AuthGeneration:
+    """A session and its shared renewal outcome, retained by requests using it."""
+
+    number: int = 0
+    renewal: asyncio.Task[None] | None = None
+
+
+def _consume_auth_exception(task: asyncio.Task[None]) -> None:
+    """Collect an auth error even if every waiter has been cancelled."""
+    if not task.cancelled():
+        task.exception()
 
 
 class _AuthMixin:
@@ -254,37 +269,53 @@ class _AuthMixin:
             self._port,
         )
 
-    async def _ensure_auth(self) -> None:
-        """Ensure we are authenticated before making an RCI call.
-
-        The lock serialises concurrent refreshes. Without it, every RCI
-        call hitting an expired session would trigger its own auth handshake
-        in parallel, overwriting ``_auth_header`` mid-flight and producing
-        spurious 401s on otherwise valid requests.
-        """
-        if self._authenticated:
+    async def _ensure_auth(self, rejected: _AuthGeneration | None = None) -> None:
+        """Authenticate or share the renewal for a rejected session."""
+        if rejected is None and self._authenticated:
             return
         async with self._auth_lock:
-            if self._authenticated:
+            if rejected is self._auth_generation:
+                self._authenticated = False
+                if rejected.renewal is None:
+                    rejected.renewal = self._start_auth_task()
+                task = rejected.renewal
+            elif self._authenticated:
                 return
+            else:
+                task = self._start_auth_task()
+        await asyncio.shield(task)
+
+    def _start_auth_task(self) -> asyncio.Task[None]:
+        """Join or start the handshake under the auth lock."""
+        task = self._auth_task
+        if task is None or task.done():
+            task = asyncio.create_task(self._authenticate_and_advance())
+            task.add_done_callback(_consume_auth_exception)
+            self._auth_task = task
+        return task
+
+    async def _invalidate_auth(self, generation: _AuthGeneration) -> bool:
+        """Invalidate a rejected session only while it is still current."""
+        async with self._auth_lock:
+            if generation is not self._auth_generation:
+                return False
+            self._authenticated = False
+            return True
+
+    async def _authenticate_and_advance(self) -> None:
+        try:
+            await self._async_authenticate_configured()
+        except KeeneticAuthError:
+            # KeeneticOS 5.2 can reject Basic on the router's own web port
+            # while a KeenDNS RCI alias still needs it. Try the other
+            # scheme once before treating this as a credential rejection.
+            self._use_challenge_auth = not self._use_challenge_auth
             try:
                 await self._async_authenticate_configured()
-            except KeeneticAuthError:
-                # KeeneticOS 5.2 (NDM-4515) reworked the HTTP auth suite: the
-                # router's own web port now rejects Basic outright and offers
-                # x-ndw2/x-ndw4 challenge auth instead, while the KeenDNS
-                # `rci.` alias still speaks only Basic. Which scheme a host
-                # wants is not knowable from the config entry — an entry that
-                # worked on 5.1 can carry the wrong flag after the update — so
-                # try the other one once and latch it for the session rather
-                # than raising a spurious "re-enter password" reauth.
+            except (KeeneticApiError, asyncio.CancelledError):
                 self._use_challenge_auth = not self._use_challenge_auth
-                try:
-                    await self._async_authenticate_configured()
-                except KeeneticApiError:
-                    # Latch the other scheme only once it has succeeded.
-                    self._use_challenge_auth = not self._use_challenge_auth
-                    raise
+                raise
+        self._auth_generation = _AuthGeneration(self._auth_generation.number + 1)
 
     async def _async_authenticate_configured(self) -> None:
         """Authenticate using the scheme currently selected for this session."""

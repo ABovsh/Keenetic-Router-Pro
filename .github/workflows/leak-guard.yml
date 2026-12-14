@@ -4,8 +4,8 @@ name: Leak Guard
 # public repo. Runs on every push and PR regardless of which client or agent
 # pushed, so a local --no-verify or a force-push cannot bypass it.
 #
-# The deny-list lives in .github/leak-guard.sh, generated from
-# /opt/scripts/git-hooks/leak-guard.sh -- edit there and re-run sync-leak-guard.sh.
+# The deny-list lives in .github/leak-guard.sh, a generated copy of the canonical
+# leak-guard.sh -- edit the canonical file and re-run sync-leak-guard.sh.
 
 on:
   push:

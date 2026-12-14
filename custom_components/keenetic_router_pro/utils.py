@@ -15,6 +15,14 @@ _MESH_ID_SAFE_RE = re.compile(r"\W+")
 PLACEHOLDER_IPS = frozenset({"", "0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0"})
 
 
+def wan_link_is_up(wan: dict[str, Any]) -> bool:
+    """Check both the interface state and the physical link when reported."""
+    raw = wan.get("raw") if isinstance(wan.get("raw"), dict) else {}
+    return wan.get("link_state") == LINK_STATE_UP and str(
+        raw.get("link") or LINK_STATE_UP
+    ).lower() == LINK_STATE_UP
+
+
 def _url_host(value: str) -> str:
     """Return host part from a user-supplied host or URL."""
     stripped = value.strip()

@@ -334,3 +334,143 @@ def test_unload_entry_clears_http_repair_issue_only_after_platform_unload(
 
     assert asyncio.run(async_unload_entry(hass, entry)) is False
     assert deleted == []
+
+
+async def test_wan_failover_event_keeps_device_filter_and_adds_proven_classification(monkeypatch):
+    import custom_components.keenetic_router_pro as integration
+    from custom_components.keenetic_router_pro.const import EVENT_WAN_FAILOVER
+
+    monkeypatch.setattr(integration, "KeeneticClient", _FakeClient)
+    monkeypatch.setattr(integration, "KeeneticCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(integration, "async_get_keenetic_session", lambda hass: object())
+    monkeypatch.setattr(integration, "_router_device_id", lambda hass, entry: "router-device")
+    hass = _hass()
+    entry = _FakeEntry({"host": TEST_HOST, "username": TEST_USERNAME, "password": TEST_PASSWORD})
+    assert await async_setup_entry(hass, entry)
+    coordinator = entry.runtime_data.coordinator
+    coordinator.data["new_clients"] = set()
+
+    for previous, active, classification in (
+        ("Wireguard2", "PPPoE0", "switch"),
+        ("PPPoE0", None, "loss"),
+        (None, "Wireguard2", "restoration"),
+        ("Wireguard2", None, None),
+    ):
+        coordinator.data["wan_failover"] = {"from": previous, "to": active}
+        coordinator.data["wan_failover_classification"] = classification
+        coordinator.listeners[0]()
+        expected = {"device_id": "router-device", "from": previous, "to": active}
+        if classification:
+            expected["classification"] = classification
+        assert hass.bus.events[-1] == (EVENT_WAN_FAILOVER, expected)
+
+    coordinator.last_update_success = False
+    coordinator.listeners[0]()
+    assert len(hass.bus.events) == 4
+
+
+async def test_router_observation_local_deadline_and_unload(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.keenetic_router_pro.coordinator import KeeneticCoordinator
+    from custom_components.keenetic_router_pro import coordinator_parts
+    from custom_components.keenetic_router_pro.sensor import async_setup_entry as setup_sensors
+    from tests.test_coordinator_update_flow import FakeKeeneticClient
+
+    class Clock:
+        now = 1000.0
+
+        def __init__(self):
+            self.timers = []
+
+        def time(self):
+            return self.now
+
+        def call_at(self, deadline, callback, *args):
+            handle = SimpleNamespace(
+                when=deadline, callback=lambda: callback(*args), cancel=Mock(),
+            )
+            self.timers.append(handle)
+            return handle
+
+        def expire(self, handle):
+            self.now = handle.when
+            assert not handle.cancel.called
+            handle.callback()
+
+    observation_module = getattr(coordinator_parts, "observation", None)
+    assert observation_module is not None
+    clock = Clock()
+    monkeypatch.setattr(observation_module, "get_running_loop", lambda: clock)
+    hass = _hass()
+    entry = _FakeEntry({})
+    client = FakeKeeneticClient()
+    client._request_timeout = 25
+    coordinator = KeeneticCoordinator(hass, client)
+    entry.runtime_data = SimpleNamespace(coordinator=coordinator)
+    coordinator.data = await coordinator._async_update_data()
+    entities = []
+    await setup_sensors(hass, entry, entities.extend)
+    sensor = next(entity for entity in entities if entity.unique_id == "entry_123_router_observation")
+    assert sensor._attr_entity_category == "diagnostic"
+    assert sensor._attr_device_class == "enum"
+    assert set(sensor._attr_options) == {"current", "delayed", "unreachable"}
+    assert getattr(sensor, "state_class", None) is None
+    writer = Mock()
+    sensor.async_write_ha_state = writer
+    await sensor.async_added_to_hass()
+
+    first_expiry = clock.timers[-1]
+    assert first_expiry.when - clock.now >= 120 + 25
+    clock.now += 60
+    coordinator.data = await coordinator._async_update_data()
+    first_expiry.cancel.assert_called_once()
+    active_expiry = clock.timers[-1]
+    first_expiry.callback()
+    assert sensor.native_value == "current"
+    writer.assert_not_called()
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    get_interfaces = client.async_get_interfaces
+
+    async def stalled_interfaces():
+        entered.set()
+        await release.wait()
+        return await get_interfaces()
+
+    monkeypatch.setattr(client, "async_get_interfaces", AsyncMock(side_effect=stalled_interfaces))
+    clock.now += 60
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        refresh = tasks.create_task(coordinator._async_update_data())
+        await entered.wait()
+        clock.expire(active_expiry)
+        assert sensor.native_value == "delayed"
+        writer.assert_called_once()
+        assert not refresh.done()
+        client.async_get_interfaces.assert_awaited_once()
+        release.set()
+    coordinator.data = refresh.result()
+    assert sensor.native_value == "current"
+    assert writer.call_count == 2
+
+    async def unload(_entry, _platforms):
+        await sensor.async_will_remove_from_hass()
+        return True
+
+    monkeypatch.setattr(hass.config_entries, "async_unload_platforms", unload)
+    expiry_at_unload = clock.timers[-1]
+    assert await async_unload_entry(hass, entry)
+    assert not sensor.available
+    expiry_at_unload.cancel.assert_called_once()
+
+    replacement = KeeneticCoordinator(hass, FakeKeeneticClient())
+    replacement.data = await replacement._async_update_data()
+    replacement_sensor = type(sensor)(replacement, entry)
+    replacement_sensor.async_write_ha_state = Mock()
+    await replacement_sensor.async_added_to_hass()
+    expiry_at_unload.callback()
+    assert writer.call_count == 2
+    assert replacement_sensor.native_value == "current"
+    replacement_sensor.async_write_ha_state.assert_not_called()
+    await replacement_sensor.async_will_remove_from_hass()

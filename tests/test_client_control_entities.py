@@ -431,3 +431,30 @@ def test_client_tracker_follows_coordinator_availability() -> None:
     )
 
     assert tracker.available is False
+
+
+def test_client_policy_select_refetches_when_a_write_fails_midway() -> None:
+    """``permit`` can land before the ``policy`` command fails; the dropdown
+    must not keep the pre-write option for a whole slow-tier interval."""
+    import pytest
+
+    coordinator = _coordinator()
+
+    async def async_set_client_policy(mac: str, policy: str) -> None:
+        raise RuntimeError("router rejected the policy command")
+
+    entity = KeeneticClientPolicySelect(
+        coordinator=coordinator,
+        entry=_entry(),
+        api_client=SimpleNamespace(async_set_client_policy=async_set_client_policy),
+        mac="aa:bb:cc:dd:ee:ff",
+        label="Tablet",
+        initial_ip=None,
+        policies={"Policy1": "VPN", "Policy2": "Smart Home"},
+    )
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(entity.async_select_option("Smart Home"))
+
+    assert entity.current_option == "VPN"
+    assert coordinator.refresh_calls == ["policy_refetch", "refresh"]

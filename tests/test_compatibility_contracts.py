@@ -37,6 +37,9 @@ EXPECTED_COORDINATOR_KEYS = {
     "wan_status",
     "wan_interfaces",
     "wan_observation_fresh",
+    "wan_observation_fresh_by_id",
+    "_wan_ping_check_gaps",
+    "_wan_ping_check_unmonitored",
     "wan_by_id",
     "mesh_nodes",
     "mesh_nodes_fresh",
@@ -59,6 +62,8 @@ EXPECTED_COORDINATOR_KEYS = {
     "disconnected_clients",
     "active_wan",
     "wan_failover",
+    "default_route",
+    "wan_failover_classification",
 }
 
 FACADE_METHODS = (

@@ -230,8 +230,9 @@ async def test_switch_confirmation_retries_failed_evidence(family, keenetic_entr
 
     assert await _tick(coordinator, session) == _confirming_reads(False, family)
     if family == "wan":
-        assert not coordinator.data["wan_observation_fresh"]
-        assert coordinator.data["wan_by_id"][_WAN]["internet_access"] is True
+        assert coordinator.data["wan_observation_fresh"]
+        assert coordinator.data["wan_observation_fresh_by_id"][_WAN]
+        assert coordinator.data["wan_by_id"][_WAN]["internet_access"] is False
     del session.status[read]
     coordinator._refresh_count = 11
     assert await _tick(coordinator, session) == _confirming_reads(False, family)

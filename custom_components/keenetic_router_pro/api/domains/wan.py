@@ -257,7 +257,7 @@ class WanMixin:
         Returns a flat dict keyed by interface id:
             {
               "PPPoE0": {
-                "status": "pass",                 # "pass" | "fail"
+                "status": "pass",                 # may also be "fail" or pending
                 "success_count": 7,
                 "fail_count": 0,
                 "profile": "default",             # winning profile name
@@ -291,11 +291,15 @@ class WanMixin:
         When multiple authoritative profiles report on the same interface,
         the aggregate status is "fail" if any profile is failing (matches
         how Keenetic itself treats the WAN as unusable for routing).
+
+        With raise_on_failure, a transient read error or malformed response
+        raises. Explicit endpoint absence and a valid empty inventory still
+        return an empty map.
         """
         if self._ping_check_supported is False:
             return {}
         try:
-            data = await self._rci_get("show/ping-check") or {}
+            data = await self._rci_get("show/ping-check")
         except asyncio.CancelledError:
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
@@ -305,27 +309,38 @@ class WanMixin:
                 raise
             _LOGGER.debug("show/ping-check unavailable: %s", err)
             return {}
-        self._ping_check_supported = True
+        invalid = "Invalid show/ping-check payload"
+        if not isinstance(data, dict) or (data and "pingcheck" not in data):
+            if raise_on_failure:
+                raise KeeneticApiError(invalid)
+            return {}
         # Firmware may collapse a single ping-check profile to a dict.
         # _dict_items would descend into that profile's dict values (its
         # "interface" map) and lose the profile itself, so wrap it explicitly.
-        raw = data.get("pingcheck") or []
+        raw = data.get("pingcheck", [])
         if isinstance(raw, dict) and (
             "interface" in raw or "profile" in raw or "host" in raw
         ):
             raw_profiles: list[dict[str, Any]] = [raw]
         else:
             raw_profiles = _dict_items(raw)
+            if raise_on_failure and (
+                not isinstance(raw, (dict, list)) or len(raw_profiles) != len(raw)
+            ):
+                raise KeeneticApiError(invalid)
 
         # Collect per-interface observations from every profile that
         # actually has results (profile without `interface` block is
         # just a definition with nothing attached yet).
         observations: Dict[str, List[Dict[str, Any]]] = {}
         for profile_entry in raw_profiles:
-            if not isinstance(profile_entry, dict):
-                continue
-            iface_map = profile_entry.get("interface")
-            if not isinstance(iface_map, dict) or not iface_map:
+            iface_map = profile_entry.get("interface", {})
+            if raise_on_failure and (
+                not any(key in profile_entry for key in ("profile", "host", "interface"))
+                or not isinstance(iface_map, dict)
+            ):
+                raise KeeneticApiError(invalid)
+            if not isinstance(iface_map, dict):
                 continue
 
             profile_name = str(profile_entry.get("profile") or "")
@@ -338,6 +353,12 @@ class WanMixin:
                 hosts = []
 
             for iface_id, iface_result in iface_map.items():
+                if raise_on_failure and (
+                    not isinstance(iface_id, str) or not iface_id
+                    or not isinstance(iface_result, dict)
+                    or not isinstance(iface_result.get("status"), (str, type(None)))
+                ):
+                    raise KeeneticApiError(invalid)
                 if not isinstance(iface_result, dict):
                     continue
                 ipcache = iface_result.get("ipcache") or []
@@ -428,20 +449,17 @@ class WanMixin:
             # Aggregate status: any "fail" wins, all "pass" -> "pass",
             # otherwise whatever the last-seen status is (typically a
             # profile in "pending"/"checking" state that's newly added).
-            statuses = [o.get("status") for o in effective if o.get("status")]
-            if not statuses:
-                agg_status: str | None = None
-                agg_bool: bool | None = None
-            elif any(s == "fail" for s in statuses):
-                agg_status = "fail"
-                agg_bool = False
+            statuses = [o.get("status") for o in effective]
+            if "fail" in statuses:
+                agg_status: str | None = "fail"
+                agg_bool: bool | None = False
             elif all(s == "pass" for s in statuses):
                 agg_status = "pass"
                 agg_bool = True
             else:
                 # Mixed or unknown state — surface as None so the
                 # sensor goes "unavailable" rather than lying.
-                agg_status = statuses[-1]
+                agg_status = next(s for s in reversed(statuses) if s != "pass")
                 agg_bool = None
 
             # The "winning" profile is the first fail (if any), else the
@@ -479,4 +497,5 @@ class WanMixin:
             }
             result[iface_id] = flat
 
+        self._ping_check_supported = True
         return result
