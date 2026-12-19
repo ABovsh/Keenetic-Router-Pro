@@ -1,4 +1,4 @@
-<p align="center"><img src="https://brands.home-assistant.io/keenetic_router_pro/icon.png" width="80" height="80" alt=""></p>
+<p align="center"><img src="custom_components/keenetic_router_pro/brand/icon.png" width="80" height="80" alt=""></p>
 
 <h1 align="center">Keenetic Router Pro</h1>
 

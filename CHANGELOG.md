@@ -12,7 +12,11 @@ git log.
 
 ### ✨ Added
 
-- **Dashboard: the Keenetic Internet card shows how each router reaches the internet.** It draws the uplink in use, the backup standing by and what is down with its duration, and finds routers, VPN, IPsec tunnels and mesh extenders by itself.
+- **Dashboard: the Keenetic Internet card shows how each router reaches the internet.** It draws the uplink in use, the standby lines and what is down, and for how long, and finds your routers by itself.
+
+### 🐛 Fixed
+
+- **The integration no longer loses its icon.** It now ships with the integration, because Home Assistant stopped hosting icons of custom integrations.
 
 ## 2.1.0
 
