@@ -8,6 +8,12 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
+## Unreleased
+
+### ✨ Added
+
+- **Dashboard: the Keenetic Internet card shows how each router reaches the internet.** It draws the uplink in use, the backup standing by and what is down with its duration, and finds routers, VPN, IPsec tunnels and mesh extenders by itself.
+
 ## 2.1.0
 
 ### ✨ New

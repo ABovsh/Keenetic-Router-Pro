@@ -22,7 +22,7 @@ there is no cloud dependency and no extra Python package to install.
 
 **Contents:** [Features](#features) · [Requirements](#requirements) ·
 [Install](#installation) · [Setup](#setup) · [First steps](#first-steps) ·
-[Options](#options) · [Automations](#automations) · [Devices and entities](#devices-and-entities) ·
+[Dashboard card](#dashboard-card) · [Options](#options) · [Automations](#automations) · [Devices and entities](#devices-and-entities) ·
 [Update cadence](#how-often-readings-update) · [Help](#troubleshooting) · [Changelog](CHANGELOG.md)
 
 ## Features
@@ -34,6 +34,7 @@ there is no cloud dependency and no extra Python package to install.
 - **Failover tracking:** **WAN Status**, **Default route**, **WAN Failover Count** and a device trigger for route changes.
 - **Downtime per provider:** each uplink's **Downtime** and the router's **Internet Downtime** (no uplink had internet) add up over time, so you can compare providers by month.
 - **Turn an uplink on or off** with its **Enabled** switch, for example to test a backup line.
+- **Dashboard card:** draws every router's path to the internet, with the line in use, the backup and what is down.
 
 ### 📱 Devices on your network
 
@@ -170,6 +171,34 @@ Add each uplink's **Downtime** sensor to a statistics card and compare the chang
 When a configured ping check cannot be read or is pending, **Connected** holds its last state and attributes for up to three polls, then becomes `unavailable`. It starts `unavailable` if there is no prior result. A reported link loss or failed check still turns it off immediately. Downtime skips intervals with uncertain connectivity. In templates, check availability before treating **Connected** as on or off.
 
 **Router observation** is a diagnostic sensor for each controller. It shows `current` after valid system and interface reads, `delayed` when either read is missing or invalid or a refresh stalls, and `unreachable` when both critical reads lose transport and the retry grace window has expired. Use it alongside **Connected** in remote-site alerts.
+
+## Dashboard card
+
+The **Keenetic Internet** card comes with the integration. Edit a dashboard, choose **Add card** and search for it. If it is not in the list, refresh the browser page.
+
+<p align="center"><img src="docs/images/internet-card.png" width="900" alt="Keenetic Internet card: everything online, a home on its LTE backup, and several faults at once"></p>
+
+- **Colored line:** the uplink that carries your internet now. A gray line is standing by, and a red cross marks a line that is down.
+- **VPN as the default route:** drawn around the provider lines it runs over.
+- **Dashed line:** Home Assistant cannot reach the router, so the state of its internet is unknown.
+- **Faults show how long they have lasted.** "Over" means the fault began before Home Assistant started.
+- **Bottom row:** IPsec site-to-site tunnels, mesh extenders and available firmware updates.
+- **Tap** a line, tunnel or extender to open its entity.
+
+The card finds routers, uplinks, tunnels and extenders by itself. Phone and contract numbers are left out of provider names, long names get a line of their own, and uplinks you turned off are not shown. Use the card editor to rename, choose or hide items, or YAML:
+
+```yaml
+type: custom:keenetic-internet-card
+title: Internet
+routers: # optional: which routers to show, and in what order
+  - sensor.home_default_route
+  - sensor.office_default_route
+names: # optional: any entity of the device, and the name to show
+  sensor.home_default_route: Home
+  binary_sensor.home_lte_connected: LTE
+hide: # optional: uplinks, tunnels or extenders to leave out
+  - binary_sensor.old_extender_connected
+```
 
 ## Options
 

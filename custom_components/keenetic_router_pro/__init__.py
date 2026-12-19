@@ -459,9 +459,11 @@ PLATFORMS: list[str] = [
 
 
 async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
+    from .card import async_setup_card
     from .client_snapshot import register_snapshot_service
 
     register_snapshot_service(hass)
+    await async_setup_card(hass)
     return True
 
 
@@ -646,6 +648,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload the integration after a config entry update."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove what outlives a single router once the last one goes."""
+    from .card import async_unregister_card
+
+    await async_unregister_card(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
