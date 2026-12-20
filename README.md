@@ -34,7 +34,7 @@ there is no cloud dependency and no extra Python package to install.
 - **Failover tracking:** **WAN Status**, **Default route**, **WAN Failover Count** and a device trigger for route changes.
 - **Downtime per provider:** each uplink's **Downtime** and the router's **Internet Downtime** (no uplink had internet) add up over time, so you can compare providers by month.
 - **Turn an uplink on or off** with its **Enabled** switch, for example to test a backup line.
-- **Dashboard card:** draws every router's path to the internet, with the line in use, the backup and what is down.
+- **Modular dashboard card:** every uplink and VPN of a router, what carries your internet now and what went wrong today. Keep it to a few rows or show every detail.
 
 ### 📱 Devices on your network
 
@@ -174,30 +174,65 @@ When a configured ping check cannot be read or is pending, **Connected** holds i
 
 ## Dashboard card
 
-The **Keenetic Internet** card comes with the integration. Edit a dashboard, choose **Add card** and search for it. If it is not in the list, refresh the browser page.
+The **Keenetic Internet** card comes with the integration. It answers one question: is the internet fine here, and if not, what is wrong?
 
-<p align="center"><img src="docs/images/internet-card.png" width="900" alt="Keenetic Internet card: everything online, a home on its LTE backup, and several faults at once"></p>
+**The card is modular.** Keep it compact, show everything, or pick anything in between: each part has its own switch.
 
-- **Colored line:** the uplink that carries your internet now. A gray line is standing by, and a red cross marks a line that is down.
-- **VPN as the default route:** drawn around the provider lines it runs over.
-- **Dashed line:** Home Assistant cannot reach the router, so the state of its internet is unknown.
-- **Faults show how long they have lasted.** "Over" means the fault began before Home Assistant started.
-- **Bottom row:** IPsec site-to-site tunnels, mesh extenders and available firmware updates.
-- **Tap** a line, tunnel or extender to open its entity.
+<p align="center"><img src="docs/images/internet-card.png" width="900" alt="The same Keenetic Internet card in three sizes: compact, standard and with everything on"></p>
 
-The card finds routers, uplinks, tunnels and extenders by itself. Phone and contract numbers are left out of provider names, long names get a line of their own, and uplinks you turned off are not shown. Use the card editor to rename, choose or hide items, or YAML:
+### Add the card
+
+1. Edit a dashboard, choose **Add card** and search for **Keenetic Internet**. If it is not in the list, refresh the browser page.
+2. Choose the router. One card shows one router, so add a card for each location.
+3. Switch parts on or off until the card shows what you need.
+
+### Choose what it shows
+
+The name, the overall state, the sentence about problems and the internet lines are always there. The rest is up to you:
+
+| Part | In YAML | At first |
+| --- | --- | --- |
+| **VPN and tunnels**, with the type of each, such as WireGuard or site-to-site IPsec | `vpn` | On |
+| **Timeline of the last 24 hours**, one cell per hour | `timeline` | On |
+| **Last problems**, with the time and how long each lasted | `problems` | On |
+| **Speed of each line** | `speed` | Off |
+| **Uptime of each line** | `uptime` | Off |
+| **IP address of each line** | `address` | Off |
+| **Errors of each line**, counted since the router started | `errors` | Off |
+| **Ethernet ports in the last problems** | `ports` | Off |
+
+You can also hide single lines and give the card or a line your own name.
+
+### When something is wrong
+
+The card says which line has the problem, for how long, and what your devices use instead. For a line without internet it also shows how far the connection gets: port, address, internet.
+
+<p align="center"><img src="docs/images/internet-card-problems.png" width="900" alt="Keenetic Internet card with two lines sharing the traffic, with no internet on the main line, and with a VPN that is down"></p>
+
+- **Green:** the line carries traffic now, or the VPN is connected. Several lines can be green at once.
+- **Gray:** a backup that is ready, or a line you turned off.
+- **Amber in the timeline:** a short problem in that hour. **Red:** the line was down for half an hour or more, or is down now. **An empty outline:** no history for that hour.
+- **Primary, Backup 1, Backup 2:** the order of connections set in the router. **Default route** marks the line the router itself uses.
+- **Tap** a line to open its entity.
+
+The card's title is the name you give it, then the system name set in the router, then the device name in Home Assistant. The timeline uses the history Home Assistant already keeps, and the card adds nothing to its database.
+
+### YAML
+
+Only `type` and `router` are needed. This is a compact card with speed added:
 
 ```yaml
 type: custom:keenetic-internet-card
-title: Internet
-routers: # optional: which routers to show, and in what order
-  - sensor.home_default_route
-  - sensor.office_default_route
-names: # optional: any entity of the device, and the name to show
-  sensor.home_default_route: Home
-  binary_sensor.home_lte_connected: LTE
-hide: # optional: uplinks, tunnels or extenders to leave out
-  - binary_sensor.old_extender_connected
+router: sensor.home_default_route # any entity of the router
+name: Lake house # optional
+vpn: false
+timeline: false
+problems: false
+speed: true
+names: # optional: a line's Connected entity, and the name to show
+  binary_sensor.home_lte_connected: LTE antenna
+hide: # optional: lines to leave out, by their Connected entity
+  - binary_sensor.home_old_line_connected
 ```
 
 ## Options

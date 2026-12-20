@@ -12,7 +12,7 @@ git log.
 
 ### ✨ Added
 
-- **Dashboard: the Keenetic Internet card shows what your internet runs on and what went wrong today.** One card is one router: every uplink and VPN with its role, devices and last 24 hours. Choose the parts it shows, from a few rows to every detail.
+- **Dashboard: the Keenetic Internet card shows what your internet runs on and what went wrong today.** One card covers one router with its uplinks and VPNs. It is modular: compact, full or in between.
 
 ### ⚠️ Breaking
 
