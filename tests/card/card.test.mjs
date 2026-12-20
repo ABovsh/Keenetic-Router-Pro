@@ -154,6 +154,45 @@ test("the route sensor being unavailable falls back to the line that carries tra
   assert.equal(s.active.name, "Fibre");
 });
 
+test("a hidden backup still counts, and is drawn while it carries the traffic", () => {
+  const routers = outage("backup")(small);
+  const hide = ["binary_sensor.home_line2"];
+  const s = site(view(routers, { hide }), "Home");
+  assert.equal(s.up, true);
+  assert.equal(s.active.name, "LTE");
+  assert.deepEqual(s.lines.map((l) => l.name), ["Fibre", "LTE"]);
+  assert.deepEqual(site(view(small(), { hide }), "Home").lines.map((l) => l.name), ["Fibre"]);
+});
+
+test("several default routes name no line as the one in use", () => {
+  const hass = home(small({ home: { route: { state: "multiple_defaults" } } }));
+  for (const i of [1, 2]) hass.states[`binary_sensor.home_line${i}`].attributes.defaultgw = true;
+  assert.equal(site(model(discover(hass, {}), hass, {}, NOW), "Home").active ?? null, null);
+});
+
+test("a backup is recognised by priority when the router calls it the default connection", () => {
+  const hass = home(outage("backup")(small));
+  const label = (i, role_label) => { hass.states[`binary_sensor.home_line${i}`].attributes.role_label = role_label; };
+  label(1, "Backup connection 1");
+  label(2, "Default connection");
+  const s = site(model(discover(hass, {}), hass, {}, NOW), "Home");
+  assert.equal(s.active.name, "LTE");
+  assert.equal(s.backup, true);
+});
+
+test("a router with two tunnels is paired by both ends, in any order", () => {
+  const tunnels = [
+    { name: "Branch", local: "192.0.2.1", remote: "198.51.100.1" },
+    { name: "Cloud", local: "192.0.2.1", remote: "203.0.113.1", state: "off" },
+  ];
+  for (const own of [tunnels, [...tunnels].reverse()]) {
+    const m = view([{ key: "hub", name: "Hub", tunnels: own },
+      { key: "office", name: "Office", tunnels: [{ name: "HQ", local: "198.51.100.1", remote: "192.0.2.1" }] }]);
+    assert.deepEqual(Object.fromEntries(m.links.map((l) => [l.name, l.status])),
+      { "Hub–Office": "Tunnel up", "Hub: Cloud": "Tunnel down" });
+  }
+});
+
 // Drawing ---------------------------------------------------------------
 
 const boxes = (d) => d.labels.map((l) => {

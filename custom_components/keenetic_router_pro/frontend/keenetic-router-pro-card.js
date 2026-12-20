@@ -70,7 +70,8 @@ export function discover(hass, config) {
   const shown = (p) => !hidden.has(p.device.id);
   const all = [...classify(hass).values()].filter(shown).map((r) => ({
     ...r, name: label(r.device, r.device.name_by_user || r.device.name || "Router"),
-    wan: r.wan.filter(shown).map((l) => ({ ...l, custom: names.get(l.device.id) })),
+    // A hidden uplink still carries traffic: the site needs it to know whether it is online.
+    wan: r.wan.map((l) => ({ ...l, custom: names.get(l.device.id), hidden: !shown(l) })),
     cmap: r.cmap.filter(shown).map((t) => ({ ...t, custom: names.get(t.device.id) })),
     mesh: r.mesh.filter(shown).map((m) => ({ ...m, name: label(m.device, m.device.name_by_user || m.device.name || "Extender") })),
   }));
@@ -123,15 +124,24 @@ function readLine(part, hass) {
   if (attributes.summary_layers?.conf === "disabled" || part.switches.some((id) => hass.states[id]?.state === "off")) return null;
   const type = attributes.type ?? /\((.+)\)/.exec(part.device.model ?? "")?.[1] ?? "";
   return {
-    entity: line.entity, iface: part.key, ok: line.ok, priority: attributes.priority ?? 0, carrying: attributes.defaultgw === true,
+    entity: line.entity, iface: part.key, hidden: part.hidden, ok: line.ok, priority: attributes.priority ?? 0, carrying: attributes.defaultgw === true,
     name: part.custom ?? shortName(attributes.description || nameFromDevice(part.device)),
     vpn: VPN_TYPES.has(type.toLowerCase()), standby: /backup/i.test(attributes.role_label ?? part.device.name ?? ""),
   };
 }
 
+/** Mark the standby lines. Role labels follow the active route, so only priorities tell which line is the main one. */
+function rank(lines) {
+  const physical = lines.filter((l) => !l.vpn);
+  const top = Math.max(...physical.map((l) => l.priority));
+  if (top > 0) for (const l of physical) l.standby = l.priority < top;
+  return lines;
+}
+
 /** The uplink holding the default route, or null when nothing proves which one does. */
 function chosenLine(route, lines, physical) {
   const { kind, label, provider_id: via } = route?.attributes ?? {};
+  if (route?.state === "no_route" || route?.state === "multiple_defaults") return null;
   if (!kind) return lines.find((l) => l.carrying) ?? null;
   const known = lines.find((l) => l.iface === route.state);
   if (known) return known;
@@ -150,10 +160,12 @@ function readSite(router, hass, now) {
     return { ...base, entity: router.observation, detail: "Internet unknown", age: known ? dated([router.observation]) : "",
       status: { unreachable: "Router unreachable", delayed: "Data delayed" }[observation] ?? "No data" };
   }
-  const lines = router.wan.map((l) => readLine(l, hass)).filter(Boolean).sort((a, b) => b.priority - a.priority);
-  const physical = lines.filter((l) => !l.vpn);
+  const every = rank(router.wan.map((l) => readLine(l, hass)).filter(Boolean).sort((a, b) => b.priority - a.priority));
   const route = hass.states[router.route];
-  const active = chosenLine(route, lines, physical);
+  const active = chosenLine(route, every, every.filter((l) => !l.vpn));
+  // A hidden line is drawn only while it carries the traffic.
+  const lines = every.filter((l) => !l.hidden || l === active);
+  const physical = lines.filter((l) => !l.vpn);
   const down = physical.filter((l) => l.ok === false);
   const site = { ...base, lines: physical, via: route?.attributes?.provider_id };
   if (physical.length && down.length === physical.length && !(active?.vpn && active.ok)) {
@@ -183,32 +195,44 @@ function readSite(router, hass, now) {
     age: dated(since) };
 }
 
-function sameTunnel(a, b) {
+/** How sure it is that two ends belong to one tunnel: 2 when each points at the other, 0 when nothing says so. */
+function kinship(a, b) {
   const [x, y] = [a.attributes, b.attributes];
-  if (x.remote_endpoint && y.local_endpoint && x.remote_endpoint === y.local_endpoint) return true;
-  if (y.remote_endpoint && x.local_endpoint && y.remote_endpoint === x.local_endpoint) return true;
+  const there = x.remote_endpoint && x.remote_endpoint === y.local_endpoint;
+  const back = y.remote_endpoint && y.remote_endpoint === x.local_endpoint;
+  if (there || back) return there && back ? 2 : 1;
   // A tunnel that is down may report no addresses: two ends with one name are still one tunnel.
   const addressed = x.remote_endpoint && x.local_endpoint && y.remote_endpoint && y.local_endpoint;
-  return !addressed && a.key === b.key;
+  return Number(!addressed && a.key === b.key);
+}
+
+/** Join the ends of each tunnel, the certain pairs first: several tunnels of one router can share an address. */
+function pairEnds(ends) {
+  const left = [...ends];
+  const pairs = new Map();
+  for (const sure of [2, 1]) {
+    for (const a of ends) {
+      if (!left.includes(a)) continue;
+      const matches = left.filter((b) => b.site !== a.site && kinship(a, b) >= sure);
+      if (matches.length !== 1) continue;
+      pairs.set(a, [a, matches[0]]);
+      for (const end of pairs.get(a)) left.splice(left.indexOf(end), 1);
+    }
+  }
+  return ends.filter((a) => pairs.has(a) || left.includes(a)).map((a) => pairs.get(a) ?? [a]);
 }
 
 function readTunnels(routers, sites, hass) {
   const ends = routers.flatMap((r, i) => r.cmap.map((t) => readPart(t, hass)).filter(Boolean)
     .filter((t) => !t.switches.some((id) => hass.states[id]?.state === "off"))
     .map((t) => ({ ...t, site: sites[i], fresh: sites[i].status !== "Router unreachable" })));
-  const links = [];
-  while (ends.length) {
-    const a = ends.shift();
-    const matches = ends.filter((b) => b.site !== a.site && sameTunnel(a, b));
-    const b = matches.length === 1 ? matches[0] : null;
-    if (b) ends.splice(ends.indexOf(b), 1);
-    const pair = b ? [a, b] : [a];
+  return pairEnds(ends).map((pair) => {
+    const [a, b] = pair;
     const fresh = pair.filter((t) => t.fresh && t.ok !== null);
     const failed = fresh.find((t) => !t.ok);
-    links.push({ kind: "tunnel", ok: fresh.length ? !failed : null, entity: (failed ?? fresh[0] ?? a).entity,
-      name: a.custom ?? b?.custom ?? a.site.name + (b ? `–${b.site.name}` : `: ${a.key}`) });
-  }
-  return links;
+    return { kind: "tunnel", ok: fresh.length ? !failed : null, entity: (failed ?? fresh[0] ?? a).entity,
+      name: a.custom ?? b?.custom ?? a.site.name + (b ? `–${b.site.name}` : `: ${a.key}`) };
+  });
 }
 
 /** Everything the card says, worked out from entity states alone. */
