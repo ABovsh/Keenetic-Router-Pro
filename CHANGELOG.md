@@ -17,6 +17,24 @@ git log.
 ### 🐛 Fixed
 
 - **The integration no longer loses its icon.** It now ships with the integration, because Home Assistant stopped hosting icons of custom integrations.
+- **Internet, VPN and firmware sensors no longer change when the router refuses a read.** A refusal inside a normal answer used to look like an outage, a failover, a lost tunnel or "no update".
+- **Connected turns off when the cable is unplugged.** This applies to uplinks without a ping check.
+- **Connected returns to the ping check after the router briefly stops reporting it.** One missing answer used to switch the sensor to link and IP state until a restart.
+- **WAN status no longer shows connected while the line waits for an address.** The router's `0.0.0.0` placeholder doesn't count as one.
+- **WAN failover count ignores the order of several default routes.** Only a change of the routes themselves counts.
+- **Throughput no longer shows a false zero after a missed reading.** The rate covers the whole gap.
+- **Device trackers hold their state through an incomplete router answer.** An empty client list, a failed neighbour read or an expired address no longer moves a device home or away.
+- **Client counts start as unknown instead of zero.** They wait for the first client list, and the count of direct clients waits for current mesh data.
+- **A blocked client stays blocked when the router rejects a new policy.** It used to be left with internet access.
+- **The client policy selector no longer shows Default before the policy list is loaded.** It stays unknown until then.
+- **Mesh sensors no longer report old data as healthy.** The summary and extenders found through the client list become unavailable when their source stops updating.
+- **Extenders are no longer added twice.** This happened when the router briefly stopped listing mesh members.
+- **Update available is unknown until the first check succeeds.** It used to show off.
+- **Firmware updates started from Home Assistant no longer finish too early.** Progress is compared with the version the router runs, not an older reading.
+- **Incoming IPsec attempts no longer appear as an "(unnamed)" tunnel.**
+- **The Repair about refused API access also appears while the integration is running.** It clears when access returns.
+- **A rejected password is tried once per update.** Repeated attempts count towards the router's sign-in lockout.
+- **Sensors of absent clients no longer write the same state on every update.** This keeps the history database smaller.
 
 ## 2.1.0
 

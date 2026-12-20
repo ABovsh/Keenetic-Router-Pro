@@ -144,6 +144,10 @@ def _strip_mac_keyed_indexes(data: Any) -> Any:
         macs = stripped.get(field)
         if isinstance(macs, (set, frozenset, list, tuple)):
             stripped[field] = {"<redacted-mac-set>": len(macs)}
+    # The raw address table repeats what ``clients`` already carries.
+    neighbours = stripped.get("_ip_neighbours")
+    if isinstance(neighbours, (list, tuple)):
+        stripped["_ip_neighbours"] = {"<rows>": len(neighbours)}
     # Mesh node ``id``/``cid`` fall back to the node MAC on routers without
     # MWS member data; redact those identifiers (the ``mac`` key is already
     # redacted, but ``id``/``cid`` are not in TO_REDACT).

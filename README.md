@@ -168,7 +168,7 @@ In Home Assistant, choose **KeenDNS protected web app** and enter the app hostna
 
 Add each uplink's **Downtime** sensor to a statistics card and compare the change over the same month. **Internet Downtime** measures how long all enabled uplinks lacked internet. Time when Home Assistant couldn't read the router is not counted.
 
-When a configured ping check cannot be read or is pending, **Connected** holds its last state and attributes for up to three polls, then becomes `unavailable`. It starts `unavailable` if there is no prior result. A reported link loss or failed check still turns it off immediately. Downtime skips intervals with uncertain connectivity. In templates, check availability before treating **Connected** as on or off.
+When a configured ping check cannot be read or is pending, **Connected** holds its last state for up to three polls, then becomes `unavailable`. It starts `unavailable` if there is no prior result. A reported link loss or failed check still turns it off immediately. Downtime skips intervals with uncertain connectivity. In templates, check availability before treating **Connected** as on or off.
 
 **Router observation** is a diagnostic sensor for each controller. It shows `current` after valid system and interface reads, `delayed` when either read is missing or invalid or a refresh stalls, and `unreachable` when both critical reads lose transport and the retry grace window has expired. Use it alongside **Connected** in remote-site alerts.
 

@@ -75,7 +75,6 @@ class FakeKeeneticClient:
             "Wireguard0": {"rxbytes": "3000", "txbytes": "4000"},
         }
         self._rci_batch_supported: bool | None = False
-        self._hotspot_subpath_winner: str | None = None
         self.ping_check = {
             "PPPoE0": {"passing": False, "status": "fail", "profile": "default"}
         }
@@ -130,7 +129,7 @@ class FakeKeeneticClient:
 
 
     async def async_get_mesh_nodes(
-        self, clients: list[dict[str, Any]] | None = None
+        self, clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False
     ) -> list[dict[str, Any]]:
         self.mesh_clients_args.append(clients)
         assert clients == self.clients
@@ -262,7 +261,7 @@ def test_coordinator_mesh_fetch_failure_falls_back_to_empty_mesh() -> None:
     client = FakeKeeneticClient()
 
     async def fail_mesh_nodes(
-        clients: list[dict[str, Any]] | None = None,
+        clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False,
     ) -> list[dict[str, Any]]:
         raise RuntimeError("mesh endpoint unavailable")
 
@@ -631,7 +630,7 @@ def test_coordinator_reuses_preserved_clients_for_mesh_on_fetch_failure() -> Non
         raise RuntimeError("hotspot table unavailable")
 
     async def mesh_from_clients(
-        clients: list[dict[str, Any]] | None = None,
+        clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False,
     ) -> list[dict[str, Any]]:
         client.mesh_clients_args.append(clients)
         return [{"cid": "node-from-stale-clients"}] if clients else []

@@ -21,7 +21,7 @@ class _RecordingMeshClient(StageFixtureClient):
         super().__init__()
         self.mesh_inputs: list[list[dict[str, Any]] | None] = []
 
-    async def async_get_mesh_nodes(self, clients=None):
+    async def async_get_mesh_nodes(self, clients=None, *, clients_stale=False):
         self.mesh_inputs.append(clients)
         return await super().async_get_mesh_nodes(clients=clients)
 

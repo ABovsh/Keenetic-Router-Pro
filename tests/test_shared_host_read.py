@@ -24,7 +24,7 @@ _HOSTS = {
 
 def _client(responses: list) -> tuple[KeeneticClient, list[str]]:
     client = KeeneticClient(TEST_HOST, TEST_USERNAME, TEST_PASSWORD)
-    client._hotspot_subpath_winner = "ip/hotspot/host"
+    client._hotspot_subpath_skip = {"show/ip/hotspot/host"}
     gets: list[str] = []
 
     async def _request(method: str, path: str, **_kwargs):

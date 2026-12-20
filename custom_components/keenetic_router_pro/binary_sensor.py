@@ -85,8 +85,8 @@ class KeeneticWanConnectedSensor(WanEntity, BinarySensorEntity):
     """Per-WAN "Connected" sensor — true when the uplink is actually usable.
 
     Follow the router's ping check on monitored lines and use link and IP
-    evidence on unmonitored lines. Retain the last complete reading during
-    a brief gap in ping-check evidence.
+    evidence on unmonitored lines. Retain the last internet verdict during
+    a brief gap in ping-check evidence; route and address stay current.
     """
 
     _attr_has_entity_name = True
@@ -114,8 +114,10 @@ class KeeneticWanConnectedSensor(WanEntity, BinarySensorEntity):
 
     @property
     def _fingerprint_source(self) -> dict[str, Any] | None:
-        gap = self._ping_check_gap
-        return (gap["wan"] or {}) if gap is not None else self._wan
+        wan, gap = self._wan, self._ping_check_gap
+        if wan is None or gap is None:
+            return wan
+        return {**wan, **(gap["verdict"] or {})}
 
     @property
     def available(self) -> bool:
@@ -328,13 +330,15 @@ class KeeneticControllerUpdateSensor(ControllerEntity, BinarySensorEntity):
         return "Update Available"
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return True if firmware update is available for controller."""
         system = self.coordinator.data.get("system", {}) or {}
 
         current = system.get("title") or system.get("release")
         available = system.get("fw-available") or system.get("release-available")
 
+        if not available and system.get("fw-update-available", False) is None:
+            return None  # no check has succeeded yet
         if not available or not current:
             return False
 
@@ -356,7 +360,7 @@ class KeeneticControllerUpdateSensor(ControllerEntity, BinarySensorEntity):
     def icon(self) -> str:
         if self.is_on:
             return "mdi:update"
-        return "mdi:check-circle"
+        return self._attr_icon if self.is_on is None else "mdi:check-circle"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:

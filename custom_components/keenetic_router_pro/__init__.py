@@ -539,14 +539,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator=coordinator,
     )
 
+    blocked = False
+
     @callback
     def _async_handle_client_events() -> None:
         """Fire new-device, join/leave and WAN-failover events for one tick."""
+        nonlocal blocked
         # HA notifies listeners on the first failed refresh after a success
         # with ``data`` unchanged — re-firing would duplicate EVENT_NEW_DEVICE
         # for devices already reported one tick earlier.
         if not coordinator.last_update_success:
+            if coordinator.rci_blocked:
+                blocked = True
+                _async_create_rci_blocked_issue(hass, entry, host)
             return
+        if blocked:
+            blocked = False
+            _async_delete_rci_blocked_issue(hass, entry)
         new_clients = coordinator.data.get("new_clients", set())
         clients_by_mac = coordinator.data.get("clients_by_mac", {})
         clients = coordinator.data.get("clients", [])

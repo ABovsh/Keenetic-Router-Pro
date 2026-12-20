@@ -13,7 +13,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import KeeneticClient
+from .api import KeeneticAuthError, KeeneticClient
+from .api.errors import KeeneticRciBlockedError
 from .api.helpers import _is_endpoint_missing, _normalize_interfaces
 from .const import DEFAULT_REQUEST_TIMEOUT, DOMAIN, FAST_SCAN_INTERVAL
 from .coordinator_parts.derived import (
@@ -177,6 +178,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # poll backoff during a sustained outage. Reset to 0 on any tick that
         # doesn't raise UpdateFailed. See ``next_backoff_interval``.
         self._critical_fail_backoff_count = 0
+        # The router refuses RCI on this address for good; see __init__.
+        self.rci_blocked = False
         # Optional fetch families can fail while the coordinator itself stays
         # healthy. Keep a short grace window, then mark only that source stale.
         self._source_failure_streaks: dict[str, int] = {}
@@ -348,16 +351,20 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return result
 
         try:
-            reads = await self._read_primary(
-                plan, previous, previous_sys, bounded, failed_fetches, ok
-            )
+            try:
+                reads = await self._read_primary(
+                    plan, previous, previous_sys, bounded, failed_fetches, ok
+                )
+            except KeeneticAuthError as err:
+                self.router_observation.observe(err, err, 0)
+                raise ConfigEntryAuthFailed("Keenetic credentials were rejected") from err
             if not isinstance(reads.system, asyncio.CancelledError) and not isinstance(
                 reads.interfaces, asyncio.CancelledError
             ):
                 self.router_observation.observe(
                     reads.system, reads.interfaces, getattr(self, "_critical_fail_streak", 0)
                 )
-            mesh_nodes = await self._read_mesh(due, reads.clients, previous, bounded)
+            mesh_nodes = await self._read_mesh(due, reads, previous, bounded)
             primary = self._resolve_primary(due, reads, mesh_nodes, previous, previous_sys, ok)
 
             critical_decision = evaluate_critical_failures(
@@ -366,6 +373,9 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 streak=getattr(self, "_critical_fail_streak", 0),
             )
             self._critical_fail_streak = critical_decision.streak
+            self.rci_blocked = critical_decision.action == "fail" and any(
+                isinstance(failure.error, KeeneticRciBlockedError) for failure in failed_fetches
+            )
             if critical_decision.action == "auth":
                 raise ConfigEntryAuthFailed(critical_decision.message)
             if critical_decision.action == "fail":
@@ -467,7 +477,11 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if _SWITCH_READ_FAILURES[source].isdisjoint(failed)
                 }
 
-            if Source.HOSTS in due and not reads.clients_stale and reads.clients:
+            if (
+                Source.HOSTS in due
+                and not reads.clients_stale
+                and not getattr(self.client, "_hotspot_read_unsupported", False)
+            ):
                 self.hotspot_observation = (datetime.now(UTC).isoformat(), reads.clients)
 
             snapshot["new_clients"] = (
@@ -515,7 +529,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             try:
                 await self.client.prefetch_tick(batch_tree)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, KeeneticAuthError):
                 raise
             except Exception as err:  # noqa: BLE001 — best-effort prefetch
                 _LOGGER.debug("RCI prefetch failed (continuing per-call): %s", err)
@@ -571,7 +585,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _read_mesh(
         self,
         due: frozenset[Source],
-        clients: list[dict[str, Any]],
+        reads: _PrimaryReads,
         previous: dict[str, Any],
         bounded: _Bounded,
     ) -> Any:
@@ -579,7 +593,11 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if Source.MESH_MEMBERS not in due:
             return previous.get("mesh_nodes", [])
         try:
-            return await bounded(self.client.async_get_mesh_nodes(clients=clients))
+            return await bounded(
+                self.client.async_get_mesh_nodes(
+                    clients=reads.clients, clients_stale=reads.clients_stale
+                )
+            )
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 — resolved with other tick reads
@@ -609,7 +627,11 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         available_version_failed = isinstance(reads.version_available, BaseException)
         version_available = ok("available_version", reads.version_available, None)
         interfaces = ok("interfaces", reads.interfaces, dict(previous.get("interfaces", {})))
-        ip_neighbours = ok("ip_neighbours", reads.ip_neighbours, [], silent=True)
+        # The neighbour table can only prove an absence. Losing it for a poll
+        # must not bring home a client that it reported as expired.
+        ip_neighbours = ok(
+            "ip_neighbours", reads.ip_neighbours, previous.get("_ip_neighbours", []), silent=True
+        )
         clients = merge_clients_with_neighbours(reads.clients, ip_neighbours)
         # On a transient mesh fetch failure keep the previous snapshot:
         # an empty default would flap every mesh entity unavailable, and
@@ -678,6 +700,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             interfaces=interfaces,
             clients=clients,
             clients_stale=reads.clients_stale,
+            ip_neighbours=ip_neighbours,
             mesh_nodes=mesh_nodes,
             mesh_nodes_fresh=mesh_nodes_fresh,
             host_policies=host_policies,

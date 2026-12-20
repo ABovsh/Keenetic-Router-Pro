@@ -144,7 +144,7 @@ class _FirmwareUpdate(UpdateEntity):
         self._update_progress = 0
         try:
             self.async_write_ha_state()
-            before = self.installed_version or await self._async_read_installed_version()
+            before = await self._async_read_baseline_version()
             if not before:
                 raise HomeAssistantError(f"Cannot read the installed firmware version from {device}")
             if not await start_update():
@@ -167,6 +167,9 @@ class _FirmwareUpdate(UpdateEntity):
         finally:
             self._update_progress = None
             self.async_write_ha_state()
+
+    async def _async_read_baseline_version(self) -> str | None:
+        return self.installed_version or await self._async_read_installed_version()
 
     async def _async_wait_for_version(self, before: str) -> str | None:
         """Return the changed version or the last observation at the deadline."""
@@ -284,6 +287,15 @@ class KeeneticFirmwareUpdate(ControllerEntity, _FirmwareUpdate):
     async def _async_read_installed_version(self) -> str | None:
         version = await self._client.async_get_current_version_info()
         return version.get("title") or version.get("release")
+
+    async def _async_read_baseline_version(self) -> str | None:
+        """Read the running version: the published one can be 15 minutes old."""
+        try:
+            current = await self._async_read_installed_version()
+        except _REBOOT_WAIT_ERRORS as err:
+            _LOGGER.debug("Reading the version before an update failed: %s", type(err).__name__)
+            current = None
+        return current or self.installed_version
 
     async def _async_read_update_progress(self) -> int | None:
         progress = await self._client.async_get_update_progress()

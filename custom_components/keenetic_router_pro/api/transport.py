@@ -13,10 +13,12 @@ from ..const import DEFAULT_REQUEST_TIMEOUT, DOMAIN
 from ..utils import mask_identifier
 from .auth import _AuthGeneration
 from .constants import RCI_ROOT, _RCI_PARSE_ERROR_RE
-from .errors import KeeneticApiError, KeeneticAuthError
+from .errors import KeeneticApiError, KeeneticAuthError, KeeneticRciBlockedError
 from .helpers import (
     _extract_command_messages,
+    _inline_error,
     _is_endpoint_missing,
+    _is_rci_lockdown,
     _payload_summary,
     _response_summary,
 )
@@ -72,12 +74,12 @@ class _Transport:
         self._mws_members_seen: bool = False
         self._crypto_map_supported: bool | None = None
         self._ping_check_supported: bool | None = None
+        # Consecutive "not found" answers from a ping-check path that worked.
+        self._ping_check_misses: int = 0
         self._ndns_supported: bool | None = None
         # Hotspot host RCI subpaths that have responded "not found" — skip
         # them on subsequent polls so we stop spamming the router log.
         self._hotspot_subpath_skip: set[str] = set()
-        # Latched "winner" hotspot subpath for fast path on the next poll.
-        self._hotspot_subpath_winner: str | None = None
         # Read result survives capability reset during the same refresh tick.
         self._hotspot_read_unsupported: bool = False
         # Latched per-interface stat fetch mode. None -> probe both, True ->
@@ -118,9 +120,9 @@ class _Transport:
         self._mws_member_supported = None
         self._crypto_map_supported = None
         self._ping_check_supported = None
+        self._ping_check_misses = 0
         self._ndns_supported = None
         self._hotspot_subpath_skip = set()
-        self._hotspot_subpath_winner = None
         self._iface_stat_get_only = None
         self._rci_batch_supported = None
 
@@ -244,8 +246,12 @@ class _Transport:
             if not await self._invalidate_auth(generation or self._auth_generation):
                 raise KeeneticApiError(f"Superseded session rejected for {path}", status=401)
             raise KeeneticAuthError(
-                f"Authentication rejected for {path}: {_response_summary(text)}"
+                f"Authentication rejected for {path}: {_response_summary(text)}",
+                status=401,
             )
+
+        if _is_rci_lockdown(resp):
+            raise KeeneticRciBlockedError("The router closed this RCI address", status=403)
 
         if resp.status >= 400:
             text = await resp.text()
@@ -276,7 +282,18 @@ class _Transport:
         *,
         params: Dict[str, Any] | None = None,
     ) -> Any:
-        """GET /rci/<subpath>, served from the tick cache when possible."""
+        """GET /rci/<subpath>, served from the tick cache when possible.
+
+        An error the router puts inside a successful reply is raised: read as
+        data it would look like an empty network, route table or tunnel list.
+        """
+        data = await self._rci_read(subpath, params)
+        if (message := _inline_error(data)) is not None:
+            raise KeeneticApiError(f"RCI error for {subpath}: {_response_summary(message)}")
+        return data
+
+    async def _rci_read(self, subpath: str, params: Dict[str, Any] | None) -> Any:
+        """Read one leaf from the tick cache, a shared read or the router."""
         if params is None and self._tick_cache is not None:
             cached = self._lookup_tick_cache(subpath)
             if cached is not None:
@@ -394,8 +411,10 @@ class _Transport:
 
         This helper is **deliberately conservative**:
 
-        * It returns ``None`` (never raises) on any failure, so callers
-          can transparently fall back to per-call ``_rci_get`` mode.
+        * It returns ``None`` on any failure, so callers can transparently
+          fall back to per-call ``_rci_get`` mode. Only a rejected sign-in is
+          raised: every fallback read would repeat it and use up the router's
+          login attempts.
         * The first failure latches ``_rci_batch_supported = False`` for
           the rest of the session, so a router that doesn't support the
           composite endpoint isn't probed every coordinator tick.
@@ -418,6 +437,9 @@ class _Transport:
         except asyncio.CancelledError:
             raise
         except KeeneticApiError as err:
+            # A 401 for this path alone, after a good sign-in, has a status.
+            if isinstance(err, KeeneticAuthError) and err.status is None:
+                raise
             _LOGGER.debug(
                 "RCI batch POST failed: %s", err
             )

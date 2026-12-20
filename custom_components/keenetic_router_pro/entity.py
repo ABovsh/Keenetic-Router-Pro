@@ -253,8 +253,9 @@ class _FingerprintedCoordinatorEntity(CoordinatorEntity):
         # by definition. Without availability in the dedup key the write is
         # suppressed and the entity stays published as available.
         available = self.available
+        # A source that stays gone has nothing new to publish either.
         if (
-            fingerprint is not None
+            (fingerprint is not None or not available)
             and fingerprint == self._last_fingerprint
             and available == self._last_available
         ):

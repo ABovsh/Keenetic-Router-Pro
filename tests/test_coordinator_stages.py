@@ -67,7 +67,6 @@ class StageFixtureClient:
         self.port_info = deepcopy(PORT_INFO)
         self.interface_stats = deepcopy(INTERFACE_STATS)
         self._rci_batch_supported: bool | None = False  # bypass prefetch
-        self._hotspot_subpath_winner: str | None = None
         self.prefetch_calls: list[dict] = []
         self.clear_tick_cache_calls = 0
         self.begin_tick_calls = 0
@@ -131,7 +130,7 @@ class StageFixtureClient:
         return deepcopy(self.crypto_maps)
 
     async def async_get_mesh_nodes(
-        self, clients: list[dict[str, Any]] | None = None
+        self, clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False
     ) -> list[dict[str, Any]]:
         self._record_call("mesh_nodes")
         return deepcopy(self.mesh_nodes)
@@ -796,7 +795,6 @@ async def test_coordinator_prefetches_hotspot_root_regardless_of_subpath_winner(
     """
     client = StageFixtureClient()
     client._rci_batch_supported = None
-    client._hotspot_subpath_winner = "show/ip/hotspot/host"
     coordinator = _coordinator(client)
 
     await _updated_data(coordinator)

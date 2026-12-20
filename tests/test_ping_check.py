@@ -211,7 +211,8 @@ async def test_scheduled_ping_check_gaps_pause_only_affected_clocks(
     await poll()
     assert main.available
     assert main.is_on is False
-    assert main.extra_state_attributes == initial_attrs
+    # Only the internet verdict is held; the address comes from this poll.
+    assert main.extra_state_attributes == {**initial_attrs, "public_ip": "203.0.113.11"}
     assert main_down._down_since is None
     assert internet_down._down_since is None
 
@@ -231,7 +232,8 @@ async def test_scheduled_ping_check_gaps_pause_only_affected_clocks(
     assert main_down.native_value == 60
     await poll()
     assert not main.available
-    assert main_writes == [False, None]
+    # The address changed and changed back; the verdict did not.
+    assert main_writes == [False, False, False, None]
     assert backup.available
     assert backup.is_on is backup_up
 
@@ -239,7 +241,7 @@ async def test_scheduled_ping_check_gaps_pause_only_affected_clocks(
     session.payloads[_PING] = {"pingcheck": [_profile("pass")]}
     await poll()
     await poll()
-    assert main_writes == [False, None, True]
+    assert main_writes == [False, False, False, None, True]
     assert backup_writes == [backup_up]
     assert main_down.native_value == 60
     assert backup_down._seconds == (0 if backup_up else 540)
@@ -269,6 +271,7 @@ async def test_first_uncertain_read_has_no_connected_value(keenetic_entry, bad_p
 
 @pytest.mark.parametrize("unsupported", [True, False], ids=["404", "profile-removed"])
 async def test_confirmed_no_profile_uses_link_and_ip(keenetic_entry, unsupported) -> None:
+    """A removed profile counts at once, a missing endpoint only when it stays missing."""
     coordinator, session = await _router(False)
     session.payloads[_PING] = {"pingcheck": [_profile("fail")]}
     await _tick(coordinator, session)
@@ -279,6 +282,10 @@ async def test_confirmed_no_profile_uses_link_and_ip(keenetic_entry, unsupported
     session.payloads[_PING] = {"pingcheck": []}
     if unsupported:
         session.status[_PING] = 404
+        for _ in range(3):
+            await _tick(coordinator, session)
+            assert sensor.available
+            assert sensor.is_on is False
     await _tick(coordinator, session)
     assert sensor.available
     assert sensor.is_on

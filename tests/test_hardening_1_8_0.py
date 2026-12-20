@@ -355,7 +355,7 @@ class _UpdateTierFakeClient:
 
 
     async def async_get_mesh_nodes(
-        self, clients: list[dict[str, Any]] | None = None
+        self, clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False
     ) -> list[dict[str, Any]]:
         return []
 

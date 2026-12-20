@@ -171,8 +171,9 @@ class KeeneticClientPolicySelect(ClientEntity, SelectEntity):
         if access == "deny":
             return DENY_POLICY_OPTION
 
-        if policy_id and policy_id in self._id_to_display:
-            return self._id_to_display[policy_id]
+        if policy_id:
+            # Unknown until the policy names are read: it is not the default.
+            return self._id_to_display.get(policy_id)
 
         return DEFAULT_POLICY_OPTION
 
@@ -206,7 +207,9 @@ class KeeneticClientPolicySelect(ClientEntity, SelectEntity):
                 raise HomeAssistantError(
                     f"Connection policy option is no longer available: {option}"
                 )
-            await self._api_client.async_set_client_policy(self._mac, policy_id)
+            await self._api_client.async_set_client_policy(
+                self._mac, policy_id, blocked=self.current_option == DENY_POLICY_OPTION
+            )
             self._apply_optimistic_policy(policy_id=policy_id, access="permit")
 
     def _apply_optimistic_policy(self, policy_id: str | None, access: str) -> None:

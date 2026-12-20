@@ -100,6 +100,7 @@ class _FakeCoordinator:
         self.client = client
         self.listeners: list[Any] = []
         self.last_update_success = True
+        self.rci_blocked = False
         self.data = {
             "mesh_nodes": [],
             "new_clients": {"aa:bb:cc:dd:ee:ff"},

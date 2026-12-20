@@ -24,23 +24,12 @@ _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.clients")
 class ClientsMixin:
     async def async_get_clients(self) -> List[Dict[str, Any]]:
         self._hotspot_read_unsupported = False
-        # Fast path: once we've found a hotspot subpath that returns real
-        # data, latch it and try it first on every subsequent call. This
-        # skips up to 2 wasted round-trips per coordinator tick on routers
-        # whose firmware doesn't expose the canonical first path.
-        winner = getattr(self, "_hotspot_subpath_winner", None)
-        ordered_paths: List[str]
-        if winner and winner not in self._hotspot_subpath_skip:
-            ordered_paths = [winner] + [
-                p for p in RCI_HOTSPOT_HOST_PATHS if p != winner
-            ]
-        else:
-            ordered_paths = list(RCI_HOTSPOT_HOST_PATHS)
-
         last_data: Any = None
         successful_fetch = False
 
-        for subpath in ordered_paths:
+        # The live table always goes first. The saved settings behind it know
+        # no presence, so one empty live answer must not make them preferred.
+        for subpath in RCI_HOTSPOT_HOST_PATHS:
             if subpath in self._hotspot_subpath_skip:
                 continue
             try:
@@ -59,7 +48,6 @@ class ClientsMixin:
             items = _nested_dict_items(data, "hosts", "host", "items")
 
             if items:
-                self._hotspot_subpath_winner = subpath
                 return items
 
         self._hotspot_read_unsupported = not successful_fetch
@@ -220,12 +208,16 @@ class ClientsMixin:
 
         return host_policies
 
-    async def async_set_client_policy(self, mac: str, policy: str) -> None:
+    async def async_set_client_policy(
+        self, mac: str, policy: str, *, blocked: bool = False
+    ) -> None:
         """Set connection policy for a client.
 
         Args:
             mac: Client MAC address
             policy: Policy ID (e.g. "Policy0", "Policy1") or "deny"/"default"
+            blocked: The client is blocked now; block it again if the router
+                refuses the policy
         """
         mac_clean = _validate_cli_arg(
             str(mac or "").lower().replace("-", ":"), "MAC address"
@@ -251,7 +243,14 @@ class ClientsMixin:
 
             cmd = f"ip hotspot host {mac_clean} policy {policy}"
             _LOGGER.debug("Setting client policy to %s", policy)
-            await self._rci_parse(cmd)
+            try:
+                await self._rci_parse(cmd)
+            except BaseException:
+                if blocked:
+                    # Access is already restored: without the policy the
+                    # client would be online through the default route.
+                    await self._rci_parse(f"ip hotspot host {mac_clean} deny")
+                raise
 
         await self._rci_parse("system configuration save")
 

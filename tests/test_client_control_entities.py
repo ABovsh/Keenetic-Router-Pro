@@ -56,7 +56,7 @@ def test_client_policy_select_maps_options_and_refreshes_after_change() -> None:
     coordinator = _coordinator()
     api_calls = []
 
-    async def async_set_client_policy(mac: str, policy: str) -> None:
+    async def async_set_client_policy(mac: str, policy: str, *, blocked: bool = False) -> None:
         api_calls.append((mac, policy))
 
     entity = KeeneticClientPolicySelect(
@@ -105,7 +105,7 @@ def test_client_policy_select_updates_optimistically_before_refetch() -> None:
     entry = _entry()
     coordinator = _coordinator()
 
-    async def async_set_client_policy(mac: str, policy: str) -> None:
+    async def async_set_client_policy(mac: str, policy: str, *, blocked: bool = False) -> None:
         pass
 
     entity = KeeneticClientPolicySelect(
@@ -138,7 +138,7 @@ def test_client_policy_select_does_not_update_when_router_rejects() -> None:
     entry = _entry()
     coordinator = _coordinator()
 
-    async def async_set_client_policy(mac: str, policy: str) -> None:
+    async def async_set_client_policy(mac: str, policy: str, *, blocked: bool = False) -> None:
         raise RuntimeError("router rejected")
 
     entity = KeeneticClientPolicySelect(
@@ -440,7 +440,7 @@ def test_client_policy_select_refetches_when_a_write_fails_midway() -> None:
 
     coordinator = _coordinator()
 
-    async def async_set_client_policy(mac: str, policy: str) -> None:
+    async def async_set_client_policy(mac: str, policy: str, *, blocked: bool = False) -> None:
         raise RuntimeError("router rejected the policy command")
 
     entity = KeeneticClientPolicySelect(
