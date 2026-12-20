@@ -707,7 +707,8 @@ class KeeneticWanLinkDowntimeSensor(
     _attr_suggested_unit_of_measurement = UnitOfTime.HOURS
     _attr_suggested_display_precision = 2
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn"})
+    # L2TP and PPTP are left out: providers use them for the access line itself.
+    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn", "sstp"})
 
     def __init__(
         self, coordinator: KeeneticCoordinator, entry: ConfigEntry, wan_id: str

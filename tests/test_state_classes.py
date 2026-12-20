@@ -52,12 +52,12 @@ def test_only_downtime_families_opt_into_statistics() -> None:
     assert not offenders, f"Unexpected statistics streams: {sorted(offenders)}"
 
 
-@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "WireGuard", "OpenVPN"])
+@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "L2TP", "WireGuard", "OpenVPN", "SSTP"])
 def test_only_provider_downtime_keeps_statistics(wan_type: str) -> None:
     coordinator = SimpleNamespace(data={"wan_interfaces": [{"id": "ISP", "type": wan_type}]})
     entry = SimpleNamespace(entry_id="entry", title="Router")
     sensor = KeeneticWanLinkDowntimeSensor(coordinator, entry, "ISP")
-    expected = None if wan_type in ("WireGuard", "OpenVPN") else SensorStateClass.TOTAL_INCREASING
+    expected = None if wan_type in ("WireGuard", "OpenVPN", "SSTP") else SensorStateClass.TOTAL_INCREASING
     assert sensor._attr_state_class == expected
     assert sensor.unique_id == "entry_wan_ISP_downtime"
     assert sensor.native_value == 0

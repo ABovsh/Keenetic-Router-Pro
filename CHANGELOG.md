@@ -14,6 +14,10 @@ git log.
 
 - **Dashboard: the Keenetic Internet card shows how each router reaches the internet.** It draws the uplink in use, the standby lines and what is down, and for how long, and finds your routers by itself.
 
+### ⚠️ Breaking
+
+- **An SSTP tunnel's Downtime no longer keeps long-term statistics.** New ones start disabled, like WireGuard and OpenVPN. Existing statistics stay, but Home Assistant may show a notice about them.
+
 ### 🐛 Fixed
 
 - **The integration no longer loses its icon.** It now ships with the integration, because Home Assistant stopped hosting icons of custom integrations.
