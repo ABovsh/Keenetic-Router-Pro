@@ -460,9 +460,11 @@ PLATFORMS: list[str] = [
 
 async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
     from .card import async_setup_card
+    from .card_lines import register_lines_command
     from .client_snapshot import register_snapshot_service
 
     register_snapshot_service(hass)
+    register_lines_command(hass)
     await async_setup_card(hass)
     return True
 

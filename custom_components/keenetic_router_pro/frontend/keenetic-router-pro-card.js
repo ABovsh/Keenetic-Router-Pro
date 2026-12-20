@@ -1,541 +1,531 @@
 /**
  * Keenetic Router Pro — "Internet" card.
  *
- * Draws the path from every router to the internet: the uplink in use, the
- * ones standing by and the ones that failed. Routers, uplinks, tunnels and
- * mesh nodes are found through the integration's own devices, so the card
- * works without configuration.
+ * One card is one router: every uplink and VPN, what is in use, what is wrong
+ * now and what went wrong in the last 24 hours. Lines are found through the
+ * integration's own devices; the past comes from the Home Assistant history,
+ * so the card adds nothing to the database.
  */
 const DOMAIN = "keenetic_router_pro";
 const CARD = "keenetic-internet-card";
-const VPN_TYPES = new Set(["wireguard", "openvpn", "ipsec", "l2tp", "pptp", "sstp", "zerotier", "tor"]);
-// States set this soon after a start describe an outage of unknown age.
-const STARTUP_MS = 180000;
+const HOUR = 3600;
+const CELLS = 24;
+// Below this a line only carries its own checks, in bit/s.
+const BUSY = 5000;
+// A session start moves by seconds between polls; a reconnect moves it further.
+const JITTER = 90;
+
+const VPN_TYPES = {
+  wireguard: "WireGuard", openvpn: "OpenVPN", openconnect: "OpenConnect", sstp: "SSTP", l2tp: "L2TP", pptp: "PPTP",
+  ipsec: "IPsec", ike: "IKEv2", ikev1: "IKEv1", ikev2: "IKEv2", zerotier: "ZeroTier", proxy: "Proxy", tor: "Tor",
+  gre: "GRE", eoip: "EoIP", ipip: "IPIP",
+};
+const vpnType = (type) => VPN_TYPES[String(type ?? "").toLowerCase()];
+
+const DEFAULTS = { vpn: true, timeline: true, problems: true, speed: false, uptime: false, address: false, errors: false, ports: false };
+const shows = (config, part) => config[part] ?? DEFAULTS[part];
 
 // ---------------------------------------------------------------- discovery
 
-/** "0670000000 - Village Broadband" → "Village Broadband": no contract numbers, no bare "ISP". */
-export function shortName(text) {
-  const parts = String(text ?? "").split(/\s+[-–—|]\s+/).map((p) => p.trim()).filter(Boolean);
-  const kept = parts.filter((p) => !/^(isp|wan)$/i.test(p)
-    && !(/^[\d\s()+-]+$/.test(p) && p.replace(/\D/g, "").length >= 6));
-  return (kept.length ? kept : parts).join(" ");
-}
-
-/** "Keenetic Router — Fibre (Backup connection 1)" → "Fibre". */
-function nameFromDevice(device) {
-  return String(device.name ?? "").split(" — ").pop().replace(/\s*\([^()]*connection[^()]*\)\s*$/i, "");
-}
-
-const byDomain = (entities, domain) => entities.filter((e) => e.entity_id.startsWith(`${domain}.`)).map((e) => e.entity_id);
-
 function classify(hass) {
-  const entities = new Map();
+  const owned = new Map();
   for (const e of Object.values(hass.entities ?? {})) {
     if (e.platform !== DOMAIN || !e.device_id) continue;
-    if (!entities.has(e.device_id)) entities.set(e.device_id, []);
-    entities.get(e.device_id).push(e);
+    if (!owned.has(e.device_id)) owned.set(e.device_id, []);
+    owned.get(e.device_id).push(e);
   }
   const routers = new Map();
   const parts = [];
-  for (const [id, list] of entities) {
+  for (const [id, list] of owned) {
     const device = hass.devices?.[id];
     if (!device) continue;
-    const keyed = (key) => list.find((e) => e.translation_key === key)?.entity_id;
     const own = (device.identifiers ?? []).find(([domain]) => domain === DOMAIN)?.[1] ?? "";
-    const part = /^(.+?)_(wan|cmap|mesh)_(.+)$/.exec(own);
-    if (part) parts.push({ device, list, entry: part[1], kind: part[2], key: part[3] });
-    else if (keyed("default_route") || keyed("router_observation")) {
+    const part = /^(.+?)_(wan|cmap)_(.+)$/.exec(own);
+    const keyed = (key) => list.find((e) => e.translation_key === key)?.entity_id;
+    const having = (test) => list.map((e) => e.entity_id).filter((e) => hass.states[e] && test(hass.states[e].attributes, e));
+    if (part) {
+      const [entity] = having((a, e) => a.device_class === "connectivity" && e.startsWith("binary_sensor."));
+      if (!entity) continue;
+      parts.push({
+        entry: part[1], kind: part[2], id: part[3], device, entity,
+        session: having((a) => a.device_class === "timestamp")[0],
+        down: having((a) => a.icon === "mdi:download-network")[0], up: having((a) => a.icon === "mdi:upload-network")[0],
+        switches: list.map((e) => e.entity_id).filter((e) => e.startsWith("switch.")),
+      });
+    } else if (keyed("default_route") || keyed("router_observation")) {
       routers.set(own, {
-        id, device, route: keyed("default_route"), observation: keyed("router_observation"),
-        updates: byDomain(list, "update"), wan: [], cmap: [], mesh: [],
+        id, entry: own, name: device.name_by_user || device.name || "Router", route: keyed("default_route"),
+        observation: keyed("router_observation"), boot: keyed("uptime"), ports: having((a) => a.appearance === "Port"), lines: [],
       });
     }
   }
-  for (const p of parts) {
-    routers.get(p.entry)?.[p.kind].push({
-      device: p.device, key: p.key, probes: byDomain(p.list, "binary_sensor"),
-      switches: byDomain(p.list, "switch"), updates: byDomain(p.list, "update"),
-    });
-  }
-  return routers;
+  for (const p of parts) routers.get(p.entry)?.lines.push(p);
+  return [...routers.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Find the routers to show. Any entity of a device names, orders or hides that device. */
+/** The router to draw: `config.router` is its device, or any of its entities. */
 export function discover(hass, config) {
-  const deviceOf = (entityId) => hass.entities?.[entityId]?.device_id;
-  const names = new Map(Object.entries(config.names ?? {}).filter(([, name]) => name).map(([id, name]) => [deviceOf(id), name]));
-  const hidden = new Set((config.hide ?? []).map(deviceOf));
-  const label = (device, fallback) => names.get(device.id) ?? fallback;
-  const shown = (p) => !hidden.has(p.device.id);
-  const all = [...classify(hass).values()].filter(shown).map((r) => ({
-    ...r, name: label(r.device, r.device.name_by_user || r.device.name || "Router"),
-    // A hidden uplink still carries traffic: the site needs it to know whether it is online.
-    wan: r.wan.map((l) => ({ ...l, custom: names.get(l.device.id), hidden: !shown(l) })),
-    cmap: r.cmap.filter(shown).map((t) => ({ ...t, custom: names.get(t.device.id) })),
-    mesh: r.mesh.filter(shown).map((m) => ({ ...m, name: label(m.device, m.device.name_by_user || m.device.name || "Extender") })),
-  }));
-  if (config.routers?.length) {
-    const wanted = config.routers.map(deviceOf);
-    return all.filter((r) => wanted.includes(r.id)).sort((a, b) => wanted.indexOf(a.id) - wanted.indexOf(b.id));
+  const all = classify(hass);
+  if (!config.router) return all[0] ?? null;
+  const id = hass.entities?.[config.router]?.device_id ?? config.router;
+  return all.find((r) => r.id === id) ?? null;
+}
+
+/** Entities to follow: `detailed` need their attributes in the history, `plain` only states. */
+export function watched(router, config) {
+  if (!router) return { detailed: [], plain: [] };
+  const plain = [router.route, router.observation, router.boot, ...(shows(config, "ports") ? router.ports : []),
+    ...router.lines.flatMap((l) => [l.session, l.down])];
+  return { detailed: router.lines.map((l) => l.entity), plain: plain.filter(Boolean) };
+}
+
+// ------------------------------------------------------------------- history
+
+/** "2 h 15 min": the two largest units. */
+export function span(minutes) {
+  const m = Math.max(1, Math.round(minutes));
+  const [big, small, b, s] = m < 1440 ? [Math.floor(m / 60), m % 60, "h", "min"] : [Math.floor(m / 1440), Math.floor((m % 1440) / 60), "d", "h"];
+  return [big && `${big} ${b}`, small && `${small} ${s}`].filter(Boolean).join(" ");
+}
+
+const KNOWN = (row) => row.s !== "unavailable" && row.s !== "unknown";
+
+/** Recorded rows of one entity with its live state as the last one, as [{from, to, s, a}]. */
+function segments(id, hass, history, now) {
+  const rows = [...(history?.[id] ?? [])];
+  const live = hass.states[id];
+  const last = rows.at(-1);
+  if (live) {
+    const at = Date.parse(live.last_updated) / 1000 || now;
+    if (!last || at > last.lu) rows.push({ s: live.state, a: live.attributes, lu: history || !last ? at : now });
   }
-  return all.sort((a, b) => a.name.localeCompare(b.name));
+  // A gap says nothing: Home Assistant restarts, the line does not.
+  const known = rows.filter(KNOWN);
+  return known.map((r, i) => ({ s: r.s, a: r.a ?? {}, from: r.lu, to: known[i + 1]?.lu ?? now }));
 }
 
-/** Entities whose changes can alter the picture. */
-function watched(routers) {
-  return routers.flatMap((r) => [r.route, r.observation, ...r.updates,
-    ...[...r.wan, ...r.cmap, ...r.mesh].flatMap((p) => [...p.probes, ...p.switches, ...p.updates])]).filter(Boolean);
+/** Join neighbouring segments for which `of` gives a value. */
+function runs(list, of, join = (a) => a) {
+  const out = [];
+  let open = null;
+  for (const seg of list) {
+    const value = of(seg);
+    if (value && open) Object.assign(open, { to: seg.to, value: join(open.value, value) });
+    else if (value) out.push((open = { from: seg.from, to: seg.to, value }));
+    if (!value) open = null;
+  }
+  return out;
 }
 
-// -------------------------------------------------------------------- state
-
-const bit = (state) => ({ on: true, off: false })[state?.state] ?? null;
-
-/** How long the given states have held, as the newest of them; a lower bound across a restart. */
-export function age(ids, hass, now) {
-  const times = ids.map((id) => Date.parse(hass.states[id]?.last_changed));
-  if (!times.length || times.some(Number.isNaN)) return "";
-  const since = Math.max(...times);
-  // Nothing in Home Assistant is older than its last start.
-  let start = Infinity;
-  for (const s of Object.values(hass.states)) start = Math.min(start, Date.parse(s.last_changed) || Infinity);
-  const minutes = Math.max(0, Math.floor((now - since) / 60000));
-  if (minutes < 1) return "just now";
-  return (since - start <= STARTUP_MS ? "over " : "") + span(minutes);
+/** Moments when a start time jumped forward: reconnects of a line, restarts of a router. */
+function starts(id, hass, history, now) {
+  const out = [];
+  let before = null;
+  for (const { s } of segments(id, hass, history, now)) {
+    const at = Date.parse(s) / 1000;
+    if (Number.isNaN(at)) continue;
+    if (before !== null && at - before > JITTER) out.push(at);
+    before = Math.max(before ?? at, at);
+  }
+  return out;
 }
 
-function span(minutes) {
-  const hours = Math.floor(minutes / 60);
-  if (minutes < 60) return `${minutes} min`;
-  return hours < 24 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
+const RATES = { "bit/s": 1, "kbit/s": 1e3, "Mbit/s": 1e6, "Gbit/s": 1e9, "B/s": 8, "kB/s": 8e3, "MB/s": 8e6, "GB/s": 8e9, "KiB/s": 8192, "MiB/s": 8388608 };
+
+function rate(id, hass) {
+  const state = hass.states[id];
+  const value = Number.parseFloat(state?.state);
+  return Number.isNaN(value) ? null : value * (RATES[state.attributes.unit_of_measurement] ?? 1);
 }
 
-function readPart(part, hass) {
-  const entity = part.probes.find((id) => hass.states[id]?.attributes?.device_class === "connectivity");
-  const state = hass.states[entity];
-  return state && !state.attributes.restored ? { ...part, entity, state, attributes: state.attributes, ok: bit(state) } : null;
+// --------------------------------------------------------------------- lines
+
+const TROUBLE = {
+  port: { state: "Port down", log: "Port went down" },
+  address: { state: "No address", log: "Lost its address" },
+  internet: { state: "No internet", log: "No internet" },
+  vpn: { state: "No answer", log: "Disconnected" },
+};
+const WORST = ["internet", "address", "port"];
+const worse = (a, b) => (WORST.indexOf(b) > WORST.indexOf(a) ? b : a);
+
+/** What a Connected state means: null is fine, "off" was switched off on purpose. */
+function diagnose(state, a, vpn) {
+  const layers = a.summary_layers ?? {};
+  if (layers.conf === "disabled") return "off";
+  if (vpn) return state === "on" ? null : "vpn";
+  const address = layers.ipv4 && layers.ipv4 !== "disabled" ? layers.ipv4 === "running" : Boolean(a.public_ip);
+  if (state === "on") return layers.ipv4 === "pending" ? "address" : null;
+  const port = layers.link ? layers.link === "running" : a.link_state !== "down";
+  if (!port) return "port";
+  return address ? "internet" : "address";
 }
 
-function readLine(part, hass) {
-  const line = readPart(part, hass);
-  if (!line) return null;
-  const { attributes } = line;
-  if (attributes.summary_layers?.conf === "disabled" || part.switches.some((id) => hass.states[id]?.state === "off")) return null;
-  const type = attributes.type ?? /\((.+)\)/.exec(part.device.model ?? "")?.[1] ?? "";
+const CHAINS = { port: ["no", "", ""], address: ["ok", "no", ""], internet: ["ok", "ok", "no"] };
+
+function readLine(part, hass, config, history, now, fresh) {
+  const live = hass.states[part.entity];
+  const a = live.attributes;
+  const type = part.kind === "cmap" ? "Site-to-site IPsec" : vpnType(a.type);
+  const vpn = Boolean(type);
+  const off = part.switches.some((id) => hass.states[id]?.state === "off");
+  const known = fresh && KNOWN({ s: live.state });
+  const problem = off ? "off" : known ? diagnose(live.state, a, vpn) : undefined;
+  const history_ = segments(part.entity, hass, history, now);
+  const outages = off ? [] : runs(history_, ({ s, a: x }) => {
+    const found = diagnose(s, x, vpn);
+    return found === "off" ? null : found;
+  }, worse);
   return {
-    entity: line.entity, iface: part.key, hidden: part.hidden, ok: line.ok, priority: attributes.priority ?? 0, carrying: attributes.defaultgw === true,
-    name: part.custom ?? shortName(attributes.description || nameFromDevice(part.device)),
-    vpn: VPN_TYPES.has(type.toLowerCase()), standby: /backup/i.test(attributes.role_label ?? part.device.name ?? ""),
+    ...part, vpn, type: type ?? "", problem, outages, seen: history_, rank: a.priority ?? 0,
+    icon: vpn ? (part.kind === "cmap" ? "link" : "shield") : /lte|usb|modem|mobile/i.test(`${a.type} ${a.description}`) ? "mobile" : "port",
+    name: config.names?.[part.entity] || (part.kind === "cmap" ? part.device.name_by_user || part.id : a.description || part.device.name_by_user || part.id),
+    hidden: (config.hide ?? []).includes(part.entity), address: a.public_ip, route: known && a.defaultgw === true,
+    reconnects: part.session ? starts(part.session, hass, history, now) : [],
   };
 }
 
-/** Mark the standby lines. Role labels follow the active route, so only priorities tell which line is the main one. */
-function rank(lines) {
+/** When the line carried traffic: it held the default route, or its recorded rate says so. */
+function usage(line, routes, hass, history, now) {
+  const unit = RATES[hass.states[line.down]?.attributes.unit_of_measurement] ?? 1;
+  const busy = line.down ? segments(line.down, hass, history, now).filter((x) => Number.parseFloat(x.s) * unit > BUSY) : [];
+  return [...routes.filter((x) => x.s === line.id || x.a.provider_id === line.id), ...busy];
+}
+
+const overlaps = (list, from, to) => list.some((x) => x.from < to && x.to > from);
+const overlap = (list, from, to) => list.reduce((sum, x) => sum + Math.max(0, Math.min(x.to, to) - Math.max(x.from, from)), 0);
+
+/** The first of the 24 clock hours drawn; the last one is the hour that runs now. */
+const firstHour = (now) => (Math.ceil(now / HOUR) - CELLS) * HOUR;
+
+/** One letter per clock hour: a in use, o standing by, w short problem, d down, n no data. */
+function cells(line, quiet, marks, blind, now) {
+  const first = firstHour(now);
+  return Array.from({ length: CELLS }, (_, i) => {
+    const [from, to] = [first + i * HOUR, Math.min(first + (i + 1) * HOUR, now)];
+    if (quiet || line.problem === "off" || overlap(line.seen, from, to) === 0 || overlap(blind, from, to) > HOUR / 2) return "n";
+    const lost = overlap(line.outages, from, to);
+    const current = i === CELLS - 1 && line.problem;
+    if (lost >= HOUR / 2 || current) return "d";
+    if (lost > 0 || marks.some((m) => m >= from && m < to + 1) || overlap(blind, from, to) > 0) return "w";
+    return line.vpn || overlaps(line.used, from, to) ? "a" : "o";
+  }).join("");
+}
+
+// ----------------------------------------------------------------------- log
+
+/** Everything that went wrong, newest first; one cause is told once. */
+function collect(router, lines, routes, hass, history, now, config) {
+  const restarts = router.boot ? starts(router.boot, hass, history, now) : [];
+  const blind = router.observation
+    ? runs(segments(router.observation, hass, history, now), (x) => x.s === "unreachable") : [];
+  const ended = (to) => (to >= now ? null : to);
+  const events = restarts.map((at) => {
+    const around = blind.find((b) => b.from - 300 <= at && at <= b.to + 300);
+    return { text: "Router restarted", id: router.boot, kind: "restart", at, from: around ? Math.min(around.from, at) : at, to: around?.to ?? at, around };
+  });
+  const explained = (at) => events.some((e) => e.kind === "restart" && at >= e.from - 180 && at <= e.to + 360);
+  for (const b of blind) {
+    if (!events.some((e) => e.around === b)) events.push({ text: "Router not answering", id: router.observation, kind: "blind", from: b.from, to: ended(b.to) });
+  }
+  // The route held the longest is the usual one; leaving it without a failure is still news.
+  const held = new Map();
+  for (const r of routes) held.set(r.s, (held.get(r.s) ?? 0) + r.to - r.from);
+  const usual = [...held].sort((x, y) => y[1] - x[1])[0]?.[0];
+  const away = runs(routes, (x) => (x.s !== usual && lines.some((l) => l.id === x.s) ? x.s : null), (_, b) => b);
   const physical = lines.filter((l) => !l.vpn);
-  const top = Math.max(...physical.map((l) => l.priority));
-  if (top > 0) for (const l of physical) l.standby = l.priority < top;
-  return lines;
-}
-
-/** The uplink holding the default route, or null when nothing proves which one does. */
-function chosenLine(route, lines, physical) {
-  const { kind, label, provider_id: via } = route?.attributes ?? {};
-  if (route?.state === "no_route" || route?.state === "multiple_defaults") return null;
-  if (!kind) return lines.find((l) => l.carrying) ?? null;
-  const known = lines.find((l) => l.iface === route.state);
-  if (known) return known;
-  // A tunnel that is not ranked as an uplink has no Connected sensor of its own.
-  const carrier = via ? physical.filter((l) => l.iface === via) : physical;
-  return { entity: route.entity_id, iface: route.state, name: shortName(label || route.state), vpn: kind === "tunnel",
-    standby: false, priority: 0, ok: kind === "tunnel" && carrier.some((l) => l.ok) ? true : null };
-}
-
-function readSite(router, hass, now) {
-  const base = { name: router.name, entity: router.route ?? router.observation, up: null, lines: [], backup: false, problem: true, age: "" };
-  const dated = (ids) => age(ids, hass, now);
-  const observation = hass.states[router.observation]?.state;
-  if (router.observation && observation !== "current") {
-    const known = observation === "unreachable" || observation === "delayed";
-    return { ...base, entity: router.observation, detail: "Internet unknown", age: known ? dated([router.observation]) : "",
-      status: { unreachable: "Router unreachable", delayed: "Data delayed" }[observation] ?? "No data" };
-  }
-  const every = rank(router.wan.map((l) => readLine(l, hass)).filter(Boolean).sort((a, b) => b.priority - a.priority));
-  const route = hass.states[router.route];
-  const active = chosenLine(route, every, every.filter((l) => !l.vpn));
-  // A hidden line is drawn only while it carries the traffic.
-  const lines = every.filter((l) => !l.hidden || l === active);
-  const physical = lines.filter((l) => !l.vpn);
-  const down = physical.filter((l) => l.ok === false);
-  const site = { ...base, lines: physical, via: route?.attributes?.provider_id };
-  if (physical.length && down.length === physical.length && !(active?.vpn && active.ok)) {
-    return { ...site, up: false, entity: physical[0].entity, status: "No internet", age: dated(down.map((l) => l.entity)),
-      detail: physical.length === 1 ? `${physical[0].name} down` : "All lines down" };
-  }
-  if (!active) {
-    return { ...site, detail: "Internet unknown",
-      status: { no_route: "No default route", multiple_defaults: "Several routes" }[route?.state] ?? "Route unknown" };
-  }
-  if (!active.ok) {
-    return { ...site, entity: active.entity, detail: active.ok === false ? "No other route yet" : "Internet unknown",
-      status: active.ok === false ? `${active.name} down` : active.name, age: active.ok === false ? dated([active.entity]) : "" };
-  }
-  // Behind a VPN every provider is a "backup"; only a known carrier tells which one works.
-  const carrier = active.vpn ? physical.find((l) => l.iface === site.via) : active;
-  const better = lines.filter((l) => l.vpn && l.ok === false && l.priority > active.priority);
-  const backup = Boolean(carrier?.standby) && (better.length > 0 || physical.some((l) => !l.standby) || active.vpn);
-  const faults = [...better, ...physical.filter((l) => l.ok !== true)];
-  // One fault is dated by its own line, a switch without a fault by the route itself.
-  let since = [];
-  if (faults.length === 1 && faults[0].ok === false) since = [faults[0].entity];
-  else if (backup && !faults.length && route) since = [router.route];
-  return { ...site, up: true, active, backup, problem: backup || faults.length > 0, status: active.name,
-    entity: faults[0]?.entity ?? base.entity,
-    detail: faults.map((l) => `${l.name} ${l.ok === false ? "down" : "unknown"}`).join(" · "),
-    age: dated(since) };
-}
-
-/** How sure it is that two ends belong to one tunnel: 2 when each points at the other, 0 when nothing says so. */
-function kinship(a, b) {
-  const [x, y] = [a.attributes, b.attributes];
-  const there = x.remote_endpoint && x.remote_endpoint === y.local_endpoint;
-  const back = y.remote_endpoint && y.remote_endpoint === x.local_endpoint;
-  if (there || back) return there && back ? 2 : 1;
-  // A tunnel that is down may report no addresses: two ends with one name are still one tunnel.
-  const addressed = x.remote_endpoint && x.local_endpoint && y.remote_endpoint && y.local_endpoint;
-  return Number(!addressed && a.key === b.key);
-}
-
-/** Join the ends of each tunnel, the certain pairs first: several tunnels of one router can share an address. */
-function pairEnds(ends) {
-  const left = [...ends];
-  const pairs = new Map();
-  for (const sure of [2, 1]) {
-    for (const a of ends) {
-      if (!left.includes(a)) continue;
-      const matches = left.filter((b) => b.site !== a.site && kinship(a, b) >= sure);
-      if (matches.length !== 1) continue;
-      pairs.set(a, [a, matches[0]]);
-      for (const end of pairs.get(a)) left.splice(left.indexOf(end), 1);
+  for (const l of lines) {
+    for (const o of l.outages) {
+      if (explained(o.from) && o.to < now) continue;
+      events.push({ text: o.to < now ? TROUBLE[o.value].log : TROUBLE[o.value].state, name: l.name, id: l.entity, line: l, kind: "line", from: o.from, to: ended(o.to) });
+    }
+    for (const at of l.reconnects) {
+      const near = (list, room) => list.some((x) => at >= x.from - room && at <= x.to + room);
+      const carried = l.vpn && physical.some((p) => near(p.outages, 360) || p.reconnects.some((x) => Math.abs(x - at) < 360));
+      if (!explained(at) && !near(l.outages, 180) && !carried) {
+        const gone = l.id === usual ? away.find((m) => at >= m.from - 180 && at <= m.to + 180) : null;
+        events.push({ text: "Reconnected", name: l.name, id: l.entity, line: l, kind: "reconnect", from: gone?.from ?? at, to: gone?.to ?? at });
+      }
     }
   }
-  return ends.filter((a) => pairs.has(a) || left.includes(a)).map((a) => pairs.get(a) ?? [a]);
-}
-
-function readTunnels(routers, sites, hass) {
-  const ends = routers.flatMap((r, i) => r.cmap.map((t) => readPart(t, hass)).filter(Boolean)
-    .filter((t) => !t.switches.some((id) => hass.states[id]?.state === "off"))
-    .map((t) => ({ ...t, site: sites[i], fresh: sites[i].status !== "Router unreachable" })));
-  return pairEnds(ends).map((pair) => {
-    const [a, b] = pair;
-    const fresh = pair.filter((t) => t.fresh && t.ok !== null);
-    const failed = fresh.find((t) => !t.ok);
-    return { kind: "tunnel", ok: fresh.length ? !failed : null, entity: (failed ?? fresh[0] ?? a).entity,
-      name: a.custom ?? b?.custom ?? a.site.name + (b ? `–${b.site.name}` : `: ${a.key}`) };
-  });
-}
-
-/** Everything the card says, worked out from entity states alone. */
-export function model(routers, hass, config, now) {
-  const sites = routers.map((r) => readSite(r, hass, now));
-  const mesh = routers.flatMap((r, i) => r.mesh.map((m) => readPart(m, hass)).filter(Boolean)
-    .map((m) => ({ kind: "mesh", name: m.name, entity: m.entity, ok: sites[i].status === "Router unreachable" ? null : m.ok })));
-  const words = { tunnel: { true: "Tunnel up", false: "Tunnel down", null: "Tunnel unknown" },
-    mesh: { true: "Mesh up", false: "Mesh offline", null: "Mesh unknown" } };
-  const links = [...readTunnels(routers, sites, hass), ...mesh].map((l) => ({ ...l,
-    status: words[l.kind][l.ok], age: l.ok === false ? age([l.entity], hass, now) : "" }));
-  const updates = routers.flatMap((r) => [r, ...r.mesh].flatMap((d) => d.updates
-    .filter((id) => hass.states[id]?.state === "on").map((entity) => ({ name: d.name, entity }))));
-  return { sites, links, updates };
-}
-
-export function summary({ sites }) {
-  const online = sites.filter((s) => s.up).length;
-  const offline = sites.filter((s) => s.up === false).length;
-  const unknown = sites.length - online - offline;
-  const [alone, level] = (offline && ["Offline", "bad"]) || (unknown && ["Unknown", "unknown"]) || ["Online", "ok"];
-  if (sites.length === 1) return { text: alone, tone: level };
-  if (online === sites.length) return { text: `${online} of ${online} online`, tone: level };
-  return { tone: level, text: [`${online} online`, offline && `${offline} offline`, unknown && `${unknown} unknown`].filter(Boolean).join(" · ") };
-}
-
-// ------------------------------------------------------------------ drawing
-// A row is laid out in real pixels from measured text, so a name of any length
-// gets the room it needs: labels share a row while they fit and otherwise move
-// to a lane of their own. Only a name wider than the card itself is shortened.
-
-const LABEL = 16;
-const SMALL = 14;
-const PAD = 12;
-
-const curve = (x0, y0, x1, y1) => `C${(x0 + x1) / 2} ${y0} ${(x0 + x1) / 2} ${y1} ${x1} ${y1}`;
-
-function sized(text, max, measure, extra = 0) {
-  const full = measure(text, LABEL) + PAD + extra;
-  return full <= max ? { size: LABEL, width: full } : { size: SMALL, width: measure(text, SMALL) + PAD + extra };
-}
-
-function caption(line, site) {
-  if (line === site.active) return site.backup ? `${line.name} backup` : line.name;
-  return line.ok && line.standby ? `${line.name} ready` : line.name;
-}
-
-function tone(line, site) {
-  if (line === site.active) return "live";
-  return line.ok === false ? "bad" : "quiet";
-}
-
-function mark(line, via) {
-  if (line.ok === null) return "unknown";
-  if (line.ok === false) return "cross";
-  return line.iface === via ? "via" : "dot";
-}
-const MARK_TONES = { cross: "bad", via: "live" };
-const ENDS = { live: "arrow", bad: "cross" };
-
-/** One path with its label in the middle. */
-function single(text, kind, width, measure, { icon, compact }) {
-  const max = width - 70;
-  const height = compact ? 30 : 44;
-  return { kind: "single", height, labels: [{ text, x: width / 2, y: height / 2, max, tone: kind, icon, ...sized(text, max, measure, icon ? 18 : 0) }],
-    paths: [{ d: `M10 ${height / 2}H${width - (kind === "bad" ? 18 : 6)}`, tone: kind === "bad" ? "quiet" : kind }],
-    end: ENDS[kind] ?? "ring", start: kind };
-}
-
-/** Two uplinks on one row: each path bends around the other one's label. */
-function weave(site, width, measure) {
-  for (const texts of [site.lines.map((l) => caption(l, site)), site.lines.map((l) => l.name)]) {
-    const [w1, w2] = texts.map((t) => measure(t, LABEL) + PAD);
-    const free = width - 106 - w1 - w2;
-    if (free < 0) continue;
-    const mid = 34 + w1 + free / 2;
-    const out = width - 40;
-    const [a, b] = site.lines;
-    const over = `M10 23H${mid}${curve(mid, 23, mid + 28, 7)}H${out}${curve(out, 7, out + 26, 23)}H${width - 6}`;
-    const under = `M10 23${curve(10, 23, 34, 39)}H${mid}${curve(mid, 39, mid + 28, 23)}H${width - 6}`;
-    const x1 = 26 + (w1 + free / 2) / 2;
-    const x2 = mid + 32 + (w2 + free / 2) / 2;
-    const stop = [x1 + w1 / 2 + 8, x2 + w2 / 2 + 8];
-    const paths = [
-      { d: a.ok === false ? `M10 23H${stop[0]}` : over, tone: tone(a, site) },
-      { d: b.ok === false ? `M10 23${curve(10, 23, 34, 39)}H${mid}${curve(mid, 39, mid + 28, 23)}H${stop[1]}` : under, tone: tone(b, site) },
-    ];
-    return { kind: "weave", height: 46, paths, start: "live", end: "arrow",
-      crosses: [a, b].flatMap((l, i) => (l.ok === false ? [{ x: stop[i], y: 23 }] : [])),
-      labels: [a, b].map((l, i) => ({ text: texts[i], x: [x1, x2][i], y: 23, max: [w1, w2][i], width: [w1, w2][i], size: LABEL, tone: tone(l, site) })) };
+  for (const m of away) {
+    if (explained(m.from) || events.some((e) => e.from - 300 <= m.to && (e.to ?? now) + 300 >= m.from)) continue;
+    const to = lines.find((l) => l.id === m.value);
+    events.push({ text: "Traffic moved here", name: to.name, id: to.entity, kind: "move", from: m.from, to: m.to });
   }
-  return null;
+  if (shows(config, "ports")) {
+    for (const id of router.ports) {
+      const label = hass.states[id].attributes.label;
+      const seen = segments(id, hass, history, now);
+      for (const p of runs(seen, (x) => x.s === "down")) {
+        // An empty socket is not a problem: only a link that was there can be lost.
+        if (p.from > (seen[0]?.from ?? 0) && !explained(p.from)) events.push({ text: `Port ${label} lost its link`, id, kind: "port", from: p.from, to: p.to });
+      }
+    }
+  }
+  return { restarts, blind, events: events.sort((x, y) => y.from - x.from) };
 }
 
-/** Any number of uplinks, one lane each. */
-function lanes(site, width, measure) {
-  const pitch = 26;
-  const height = Math.max(46, site.lines.length * pitch);
-  const cy = height / 2;
-  const max = width - 100;
-  const top = (height - site.lines.length * pitch) / 2 + pitch / 2;
-  const drawing = { kind: "lanes", height, start: "live", end: "arrow", paths: [], labels: [], crosses: [] };
-  site.lines.forEach((l, i) => {
-    const y = top + i * pitch;
-    const long = caption(l, site);
-    const text = measure(long, LABEL) + PAD <= max ? long : l.name;
-    const label = { text, x: width / 2, y, max, tone: tone(l, site), ...sized(text, max, measure) };
-    const stop = label.x + Math.min(label.width, max) / 2 + 10;
-    const enter = y === cy ? `M10 ${cy}H40` : `M10 ${cy}${curve(10, cy, 40, y)}`;
-    const leave = y === cy ? `H${width - 6}` : `H${width - 44}${curve(width - 44, y, width - 16, cy)}H${width - 6}`;
-    drawing.paths.push({ d: enter + (l.ok === false ? `H${stop}` : leave), tone: l.ok === null ? "dashed" : tone(l, site) });
-    if (l.ok === false) drawing.crosses.push({ x: stop, y });
-    drawing.labels.push(label);
+// --------------------------------------------------------------------- words
+
+const clock = (at, hass) => new Date(at * 1000).toLocaleTimeString(hass.locale?.language ?? "en",
+  { hour: "2-digit", minute: "2-digit", hour12: { 12: true, 24: false }[hass.locale?.time_format] });
+
+function dayOf(at, now) {
+  return new Date(at * 1000).toDateString() === new Date(now * 1000).toDateString() ? "today" : "yesterday";
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** One sentence about a line that is down now. */
+function explain(line, from, start, now, lines, extra) {
+  const t = from <= start ? "over 24 h" : span((now - from) / 60);
+  if (line.problem === "port") return `${line.name} port has been down for ${t}. Check the cable and the provider’s box.`;
+  if (line.problem === "address") return `${line.name} has had no address for ${t}. The port is fine, so it’s likely the provider.`;
+  if (line.problem === "internet") return `${line.name} has had no internet for ${t}. Its port and address are fine, so it’s likely the provider.`;
+  const to = extra?.moved ? lines.find((l) => l.id === extra.to) : null;
+  return `${line.name} has been down for ${t}.${to ? ` Its ${plural(extra.moved, "device")} now use ${to.name}${to.vpn ? "" : " without VPN"}.` : ""}`;
+}
+
+/** One sentence about the last 24 hours when everything works now. */
+function recall(events, hass, now) {
+  const past = events.filter((e) => e.to !== null && e.kind !== "port");
+  if (!past.length) return { tone: "ok", text: "No problems in 24 h." };
+  const restart = past.find((e) => e.kind === "restart");
+  if (restart && now - restart.at < 900) return { tone: "warn", text: `The router restarted ${span((now - restart.at) / 60)} ago. All lines are back.` };
+  const longest = Math.max(...past.map((e) => e.to - e.from));
+  const first = past.at(-1).from;
+  const last = Math.max(...past.map((e) => e.to));
+  const oneDay = dayOf(first, now) === dayOf(last, now);
+  const day = oneDay ? ` ${dayOf(last, now)}` : "";
+  const count = plural(past.length, longest < 600 ? "short problem" : "problem");
+  if (past.length > 1 && !oneDay) return { tone: "warn", text: `${count} in 24 h, the last one at ${clock(past[0].from, hass)}.` };
+  if (past.length > 1) return { tone: "warn", text: `${count}${day}, ${clock(first, hass)}–${clock(last, hass)}. None since.` };
+  return { tone: "warn", text: `${count}${day} at ${clock(first, hass)}${longest >= 600 ? `, ${span(longest / 60)} long` : ""}. None since.` };
+}
+
+function verdict(lines, hass, extras, events, history, now, start) {
+  const faults = lines.filter((l) => l.problem && l.problem !== "off" && !l.quiet && (!l.hidden || l.active));
+  const wan = lines.filter((l) => !l.vpn && l.problem !== "off");
+  const since = (l) => l.outages.at(-1)?.from ?? now;
+  const told = (l) => explain(l, since(l), start, now, lines, extras?.lines?.[l.id]);
+  if (wan.length && wan.every((l) => l.problem)) return { status: "No internet", tone: "bad", say: told(wan[0]), level: "bad" };
+  if (lines.length && lines.every((l) => l.problem === undefined)) return { status: "No data", tone: "dim", say: "", level: "warn" };
+  if (faults.length) {
+    const [main] = faults;
+    let status = "One line down";
+    if (faults.length > 1) status = `${faults.length} lines down`;
+    else if (main.vpn) status = main.kind === "cmap" ? "Tunnel down" : "VPN down";
+    if (main === wan[0]) status = "On backup";
+    const more = faults.length > 1 ? ` Also down: ${faults.slice(1).map((l) => l.name).join(", ")}.` : "";
+    return { status, tone: "warn", say: told(main) + more, level: "bad" };
+  }
+  const past = history ? recall(events, hass, now) : { tone: "ok", text: "" };
+  return { status: "Online", tone: "ok", say: past.text, level: past.tone };
+}
+
+// --------------------------------------------------------------------- model
+
+/**
+ * Everything the card says. `history` maps entities to recorded rows, `extras`
+ * are the integration's own details; the card works without either of them.
+ */
+export function model(router, hass, { config = {}, extras = null, history = null, now: ms }) {
+  if (!router) return null;
+  const now = ms / 1000;
+  const start = now - CELLS * HOUR;
+  const observation = hass.states[router.observation]?.state;
+  const fresh = !router.observation || observation === "current" || observation === undefined;
+  const routes = router.route ? segments(router.route, hass, history, now) : [];
+  const route = hass.states[router.route];
+  const lines = router.lines.map((p) => readLine(p, hass, config, history, now, fresh)).sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
+  lines.filter((l) => l.kind === "wan").forEach((l, i) => { l.role = i ? `Backup ${i}` : "Primary"; });
+  const more = (l) => extras?.lines?.[l.id] ?? {};
+  for (const l of lines) {
+    l.used = usage(l, routes, hass, history, now);
+    l.route ||= fresh && route?.state === l.id;
+    l.active = l.kind === "wan" && (l.route || more(l).devices > 0 || overlaps(l.used, now - HOUR, now + 1));
+  }
+  const working = lines.filter((l) => l.problem === null);
+  // A provider that carries a VPN works as hard as one that serves devices itself.
+  for (const l of working.filter((x) => x.vpn)) {
+    const below = more(l).via ?? (l.route ? route?.attributes?.provider_id : null);
+    l.below = lines.find((x) => x.id === below && !x.vpn);
+    if (l.below && l.active) l.below.active = l.below.carries = true;
+  }
+  const top = lines.find((l) => !l.vpn && l.problem !== "off");
+  for (const l of lines) {
+    // Down for the whole day is how things are, unless it is the main line or the only one left.
+    l.quiet = Boolean(history && l.problem && l !== top && l.outages.at(-1)?.from <= start);
+  }
+  const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
+  const shared = lines.filter((l) => l.problem === null && more(l).shared);
+  const total = shared.reduce((sum, l) => sum + (rate(l.down, hass) ?? 0), 0);
+  const rows = lines.map((l) => {
+    const x = more(l);
+    const ok = l.problem === null;
+    const word = l.vpn ? (l.active ? "In use" : "Connected") : l.active ? "In use" : "Ready";
+    const part = total > BUSY ? ` ${Math.round(((rate(l.down, hass) ?? 0) / total) * 100)}%` : "";
+    const session = Date.parse(hass.states[l.session]?.state) / 1000;
+    return {
+      id: l.entity, name: l.name, icon: l.icon, vpn: l.vpn, type: l.type, role: l.role ?? "", route: ok && l.route, hidden: l.hidden,
+      state: ok ? word : l.problem === "off" ? "Off" : l.problem ? TROUBLE[l.problem].state : "Unknown",
+      tone: ok ? (l.vpn || l.active ? "live" : "calm") : l.problem === "off" || l.quiet ? "off" : l.problem ? "bad" : "dim",
+      chain: l.problem && !l.quiet ? CHAINS[l.problem] : undefined, share: ok && x.shared ? `Balanced${part}` : "",
+      devices: !ok || !(x.devices > 0 || l.carries) ? "" : [x.devices > 0 && plural(x.devices, "device"), l.carries && "VPN"].filter(Boolean).join(" + "),
+      via: l.below ? `via ${l.below.role}` : "",
+      cells: history ? cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now) : "",
+      speed: ok && l.down ? [rate(l.down, hass), rate(l.up, hass)] : null, uptime: ok && session ? span((now - session) / 60) : "",
+      address: ok ? l.address ?? "" : "", errors: x.errors ?? null,
+    };
   });
-  return drawing;
+  for (const t of extras?.tunnels ?? []) {
+    const state = { true: "Connected", false: "No answer", null: "Off" }[t.up ?? null];
+    rows.push({ id: t.entity_id ?? router.route, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false, state,
+      tone: { true: "live", false: "bad", null: "off" }[t.up ?? null], share: "", devices: "", via: "", cells: "", speed: null, uptime: "", address: "", errors: null });
+  }
+  const hidden = new Set(lines.filter((l) => l.hidden).map((l) => l.entity));
+  const recent = events.filter((e) => !hidden.has(e.id) && (e.to ?? now) > start && !(e.line?.quiet && e.to === null));
+  const result = verdict(lines, hass, extras, recent, history, now, start);
+  if (!fresh) {
+    const since = blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
+    Object.assign(result, { status: "No data", tone: "dim", level: "warn",
+      say: observation === "unreachable" ? `The router has not answered for ${span((now - since) / 60)}. It may be off or restarting.` : "The last answer from the router was incomplete." });
+  }
+  const shown = rows.filter((l) => !l.hidden);
+  return {
+    name: config.name || extras?.site || router.name, id: router.route ?? router.observation, ...result,
+    wan: shown.filter((l) => !l.vpn), vpn: shows(config, "vpn") ? shown.filter((l) => l.vpn) : [],
+    events: recent.map((e) => ({ id: e.id, text: e.text, name: e.name, time: clock(Math.max(e.from, start), hass), now: e.to === null,
+      length: e.to === null ? "Now" : e.to - e.from >= 30 ? span((e.to - e.from) / 60) : "" })),
+    axis: [0, 6, 12, 18].map((i) => clock(firstHour(now) + i * HOUR, hass)),
+  };
 }
 
-/** A VPN drawn around the provider lines it runs over; the router does not always say which one. */
-function tunnel(site, width, measure) {
-  const name = { text: site.active.name, y: 10, x: width / 2, max: width - 110, tone: "live", icon: "lock" };
-  const inner = site.lines.map((l) => {
-    const dot = mark(l, site.via);
-    return { text: l.name, dot, tone: MARK_TONES[dot] ?? "plain" };
-  });
-  const room = width - 84;
-  const widths = inner.map((l) => measure(l.text, LABEL) + PAD + 14);
-  const total = widths.reduce((a, b) => a + b, 0);
-  const oneRow = total <= room;
-  const height = oneRow ? 52 : 30 + inner.length * 22;
-  const cy = height / 2;
-  let x = 42 + (room - total) / (2 * inner.length);
-  const labels = inner.map((l, i) => {
-    if (!oneRow) return { ...l, x: width / 2, y: 32 + i * 22, max: room, ...sized(l.text, room, measure, 14) };
-    const label = { ...l, x: x + widths[i] / 2, y: 30, max: widths[i], width: widths[i], size: LABEL };
-    x += widths[i] + (room - total) / inner.length;
-    return label;
-  });
-  const side = (y) => `M14 ${cy}${curve(14, cy, 40, y)}H${width - 44}${curve(width - 44, y, width - 18, cy)}`;
-  return { kind: "tunnel", height, start: "live", end: "arrow", crosses: [],
-    labels: [{ ...name, ...sized(name.text, name.max, measure, 18) }, ...labels],
-    paths: [{ d: `M10 ${cy}H14${side(10).slice(side(10).indexOf("C"))}H${width - 6}`, tone: "live" }, { d: side(height - 5), tone: "live", still: true }] };
-}
-
-export function layout(site, width, measure, compact = false) {
-  if (site.up === false) return single(site.status, "bad", width, measure, { compact });
-  if (!site.up) return single(site.status, "dashed", width, measure, { compact });
-  if (site.active.vpn) return site.lines.length ? tunnel(site, width, measure) : single(site.status, "live", width, measure, { compact, icon: "lock" });
-  if (site.lines.length < 2) return single(caption(site.active, site), "live", width, measure, { compact });
-  return (site.lines.length === 2 && site.lines.every((l) => l.ok !== null) && weave(site, width, measure)) || lanes(site, width, measure);
-}
-
-/** Width of the column with place names, or `stacked` when a name needs a line of its own. */
-export function nameColumn(names, width, measure) {
-  const limit = Math.min(100, width * 0.3);
-  const needed = names.map((name) => {
-    if (measure(name, 18) <= limit) return measure(name, 18);
-    const words = name.split(/\s+/);
-    const splits = words.slice(1).map((_, i) => Math.max(measure(words.slice(0, i + 1).join(" "), 16), measure(words.slice(i + 1).join(" "), 16)));
-    return Math.min(Infinity, ...splits);
-  });
-  const widest = Math.ceil(Math.max(0, ...needed)) + 1;
-  return widest <= limit + 1 ? { stacked: false, width: widest, small: names.some((n) => measure(n, 18) > limit) } : { stacked: true, width: 0, small: false };
-}
-
-// ------------------------------------------------------------------- markup
+// -------------------------------------------------------------------- markup
 
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (body) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${body}</svg>`;
 const ICONS = {
-  globe: svg('<g transform="rotate(-26 12 12)"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.8" ry="10"/><path d="M2 12h20M4 6.2Q12 9 20 6.2M4 17.8Q12 15 20 17.8"/></g>'),
-  lock: svg('<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>'),
-  tunnel: svg('<path d="M9 15l6-6M7 11l-2 2a4.24 4.24 0 0 0 6 6l2-2M11 7l2-2a4.24 4.24 0 0 1 6 6l-2 2"/>'),
-  broken: svg('<path d="M7 11l-2 2a4.24 4.24 0 0 0 6 6l2-2M11 7l2-2a4.24 4.24 0 0 1 6 6l-2 2M4 4l16 16"/>'),
-  mesh: svg('<circle cx="5" cy="16" r="3"/><circle cx="19" cy="16" r="3"/><circle cx="12" cy="5" r="3"/><path d="M8 16h8M7 13l3.5-5.5M17 13l-3.5-5.5"/>'),
-  update: svg('<path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/>'),
+  shield: svg('<path d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.7-7-5.4-7-10V6z"/><path d="M9.2 12l2 2 3.6-3.8"/>'),
+  port: svg('<rect x="4" y="4" width="16" height="13" rx="2"/><path d="M8 4v4m4-4v4m4-4v4M9 17v3h6v-3"/>'),
+  mobile: svg('<path d="M5 19v-3m4.7 3v-6m4.6 6V9M19 19V5"/>'),
+  link: svg('<path d="M9 15l6-6M7 11l-2 2a4.2 4.2 0 0 0 6 6l2-2M11 7l2-2a4.2 4.2 0 0 1 6 6l-2 2"/>'),
 };
-const DOTS = { dot: "<i></i>", via: "→ ", cross: "× ", unknown: "? " };
+const EVENTS_SHOWN = 5;
 
-function drawingMarkup(d, width, id) {
-  const cy = d.height / 2;
-  // Lines stop at the labels through a mask, so any card background works.
-  const area = `x="0" y="-8" width="${width}" height="${d.height + 16}"`;
-  const gaps = d.labels.map((l) => {
-    const w = Math.min(l.width, l.max);
-    return `<rect x="${l.x - w / 2}" y="${l.y - 10}" width="${w}" height="20" fill="#000"/>`;
-  }).join("");
-  const ordered = [...d.paths].sort((a, b) => (a.tone === "live") - (b.tone === "live"));
-  const line = (p) => `<path class="${p.tone}" pathLength="100" d="${p.d}"/>${p.tone === "live" && !p.still ? `<path class="pulse" pathLength="100" d="${p.d}"/>` : ""}`;
-  const x = (c) => `<path class="cut" d="M${c.x - 4} ${c.y - 4}l8 8m0-8-8 8"/>`;
-  const end = { arrow: `<path class="live tip" d="M${width - 11} ${cy - 6}l6 6-6 6"/>`, cross: x({ x: width - 10, y: cy }),
-    ring: `<circle class="quiet" cx="${width - 6}" cy="${cy}" r="3"/>` }[d.end];
-  // Dashes need real pixels, so that path drops the normalised length.
-  const paths = ordered.map(line).join("").replace(/(class="dashed") pathLength="100"/g, "$1");
-  const labels = d.labels.map((l) => `<span class="label ${l.tone}" title="${esc(l.text)}" style="left:${l.x}px;top:${l.y}px;max-width:${l.max}px;font-size:${l.size}px">${
-    l.icon ? ICONS[l.icon] : ""}${l.dot ? DOTS[l.dot] : ""}<span>${esc(l.text)}</span></span>`).join("");
-  return `<div class="drawing" style="height:${d.height}px"><svg aria-hidden="true" width="${width}" height="${d.height}"><mask id="${id}" maskUnits="userSpaceOnUse" ${area}><rect ${area} fill="#fff"/>${gaps}</mask><g mask="url(#${id})">${paths}</g>${
-    (d.crosses ?? []).map(x).join("")}${end}<circle class="${{ bad: "cut", live: "live" }[d.start] ?? "quiet"}" cx="6" cy="${cy}" r="4"/></svg>${labels}</div>`;
+const megabits = (value) => {
+  const m = (value ?? 0) / 1e6;
+  return m >= 9.95 ? String(Math.round(m)) : m.toFixed(m >= 0.05 ? 1 : m > 0.005 ? 2 : 0);
+};
+
+const chainMarkup = (chain) => `<div class="chain">${["Port", "Address", "Internet"].map((name, i) => `${
+  i ? `<u class="${{ ok: "ok", no: "cut" }[chain[i]] ?? ""}"></u>` : ""}<span class="${chain[i]}"><i></i>${name}</span>`).join("")}</div>`;
+
+function cellsMarkup(text) {
+  const bad = [...text].filter((c) => c === "w" || c === "d").length;
+  const label = /^n+$/.test(text) ? "no data" : bad ? `problems in ${plural(bad, "hour")}` : "no problems";
+  return `<div class="cells" role="img" aria-label="Last 24 hours: ${label}">${[...text].map((c) => `<i class="${c}"></i>`).join("")}</div>`;
 }
 
-const time = (text) => (text ? `<time>${esc(text)}</time>` : "");
-
-function siteMarkup(site, index, width, column, measure) {
-  const room = width - (column.stacked ? 0 : column.width + 10);
-  const d = layout(site, room, measure, column.stacked);
-  const shown = d.labels.some((l) => l.text.endsWith(" backup"));
-  const detail = [site.backup && !shown && "On backup", site.detail].filter(Boolean).join(" · ") || (site.backup ? "On backup" : "");
-  const label = [site.name, site.backup ? `${site.status} backup` : site.status, site.detail, site.age].filter(Boolean).join(", ");
-  const name = `<b class="place${site.up === false ? " bad" : ""}${column.small ? " small" : ""}" style="${column.stacked ? "" : `width:${column.width}px;height:${d.height}px`}">${esc(site.name)}</b>`;
-  return `<button type="button" class="site${column.stacked ? " stacked" : ""}" data-id="${esc(site.entity)}" aria-label="${esc(label)}">${name}<div class="map">${
-    drawingMarkup(d, room, `gaps${index}`)}${site.problem && (detail || site.age) ? `<div class="detail"><span>${esc(detail)}</span>${time(site.age)}</div>` : ""}</div></button>`;
+function rowMarkup(l, config) {
+  // Long names wrap between words; a phone number stays in one piece.
+  const name = l.name.split(" ").map((word) => `<span>${esc(word)}</span>`).join(" ");
+  const first = [l.type, l.role, l.share, !l.vpn && l.devices].filter(Boolean);
+  const second = [l.vpn && l.devices, l.via].filter(Boolean);
+  const details = [shows(config, "speed") && l.speed && `↓ ${megabits(l.speed[0])} ↑ ${megabits(l.speed[1])} Mbit/s`,
+    shows(config, "uptime") && l.uptime && `Up ${l.uptime}`, shows(config, "address") && l.address,
+    shows(config, "errors") && l.errors !== null && plural(l.errors, "error")].filter(Boolean);
+  const sub = (list, tag = "") => (list.length || tag ? `<div class="sub"><span>${list.map((t, i) => (i || tag === null ? esc(t) : `<b>${esc(t)}</b>`)).join(" · ")}</span>${tag ?? ""}</div>` : "");
+  return `<button type="button" class="line ${l.tone}" data-id="${esc(l.id)}"><div class="tile">${ICONS[l.icon]}</div><div class="body"><div class="top"><div>${name}</div><em>${l.state}</em></div>${
+    sub(first, l.route ? "<mark>Default route</mark>" : "")}${sub(second, second.length ? null : "")}${l.chain ? chainMarkup(l.chain) : ""}${
+    details.length ? `<div class="det">${details.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}${
+    shows(config, "timeline") && l.cells ? cellsMarkup(l.cells) : ""}</div></button>`;
 }
 
-function footerMarkup(m, width, measure) {
-  const icon = (l) => ICONS[l.kind === "tunnel" && l.ok === false ? "broken" : l.kind];
-  const rows = m.links.filter((l) => !l.ok).map((l) => `<button type="button" class="link${l.ok === false ? " bad" : ""}" data-id="${esc(l.entity)}">${
-    icon(l)}<span><b>${esc(l.name)}</b> ${l.status}</span>${time(l.age)}</button>`);
-  const calm = m.links.filter((l) => l.ok);
-  const fits = calm.reduce((sum, l) => sum + measure(`${l.name} ${l.status}`, 15) + 40, 0) <= width;
-  if (calm.length && fits) {
-    rows.push(calm.map((l) => `<button type="button" class="link" data-id="${esc(l.entity)}">${icon(l)}<span><b>${esc(l.name)}</b> ${l.status}</span></button>`).join(""));
-  } else if (calm.length) {
-    const nouns = { tunnel: ["tunnel", "tunnels"], mesh: ["mesh node", "mesh nodes"] };
-    rows.push(Object.keys(nouns).map((kind) => [kind, calm.filter((l) => l.kind === kind)]).filter(([, list]) => list.length)
-      .map(([kind, list]) => `<button type="button" class="link" data-id="${esc(list[0].entity)}" title="${esc(list.map((l) => l.name).join(", "))}">${
-        ICONS[kind]}<span><b>${list.length} ${nouns[kind][Number(list.length > 1)]}</b> up</span></button>`).join(""));
-  }
-  if (m.updates.length) {
-    rows.push(`<button type="button" class="link" data-id="${esc(m.updates[0].entity)}">${ICONS.update}<span><b>Firmware update</b> ${
-      esc(m.updates.map((u) => u.name).join(", "))}</span></button>`);
-  }
-  return rows.length ? `<footer>${rows.map((r) => `<div>${r}</div>`).join("")}</footer>` : "";
+function logMarkup(events) {
+  if (!events.length) return "";
+  const rest = events.length - EVENTS_SHOWN;
+  return `<div class="log"><div class="cap">Last problems</div>${events.slice(0, EVENTS_SHOWN).map((e) => `<button type="button" class="event${e.now ? " now" : ""}" data-id="${esc(e.id)}"><time>${
+    esc(e.time)}</time><span>${esc(e.text)}${e.name ? `<small>${esc(e.name)}</small>` : ""}</span><em>${e.length}</em></button>`).join("")}${
+    rest > 0 ? `<div class="cap">and ${rest} more</div>` : ""}</div>`;
+}
+
+export function markup(m, config) {
+  if (!m) return '<div class="empty">No Keenetic router found. Add one in the Keenetic Router Pro integration, or choose another one in the card settings.</div>';
+  const group = (title, list) => (list.length ? `<div class="group">${title}</div>${list.map((l) => rowMarkup(l, config)).join("")}` : "");
+  const timeline = shows(config, "timeline") && [...m.wan, ...m.vpn].some((l) => l.cells);
+  return `<button type="button" class="head" data-id="${esc(m.id)}"><b>${esc(m.name)}</b><strong class="${m.tone}">${m.status}</strong></button>${
+    m.say ? `<div class="say ${m.level}">${esc(m.say)}</div>` : ""}${group("Internet", m.wan)}${group("VPN", m.vpn)}${
+    timeline ? `<div class="axis">${m.axis.map((t) => `<span>${esc(t)}</span>`).join("")}<span>Now</span></div>` : ""}${
+    shows(config, "problems") ? logMarkup(m.events) : ""}`;
 }
 
 const STYLES = `
 :host{display:block}
-ha-card{--accent:var(--keenetic-accent,#006f64);--ink:var(--primary-text-color,#172427);--sub:var(--secondary-text-color,#536363);
---bad:var(--error-color,#be2837);
---line:color-mix(in srgb,var(--ink) 13%,transparent);--faint:color-mix(in srgb,var(--ink) 37%,transparent);
-display:block;box-sizing:border-box;padding:0 15px 3px;color:var(--ink);font-size:15px;line-height:1.25;overflow:hidden}
-ha-card.dark{--accent:var(--keenetic-accent,#58e0be)}
+ha-card{--accent:var(--keenetic-accent,#00796b);--ink:var(--primary-text-color,#142335);--sub:var(--secondary-text-color,#526271);
+--bad:var(--error-color,#ba2535);--warn:#b26a00;--calm:color-mix(in srgb,var(--ink) 24%,transparent);--line:color-mix(in srgb,var(--ink) 11%,transparent);
+display:block;box-sizing:border-box;padding:14px 16px 12px;color:var(--ink);font-size:15px;line-height:1.3}
+ha-card.dark{--accent:var(--keenetic-accent,#58e0be);--warn:#f5bd5c}
+ha-card.dark:not(.themed){--bad:#ff817b}
 *{box-sizing:border-box}
-b,strong,time{font-weight:500}
-.icon{width:21px;height:21px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px;padding:12px 0 6px;color:var(--ink)}
-header .icon{width:25px;height:25px;stroke-width:1.45}
-header b{font-size:22px;letter-spacing:-.02em;color:var(--ink);overflow-wrap:anywhere}
-header strong{margin-left:auto;font-size:16px}
-header.ok{color:var(--accent)}header.bad,.bad{color:var(--bad)}
-button{appearance:none;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;min-width:0;border-radius:6px}
-button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.site{display:flex;gap:10px;width:100%}
-.site.stacked{display:block;padding-top:7px}
-.place{flex:none;display:flex;align-items:center;font-size:18px;line-height:1.15}
-.place.small{font-size:16px}
-.stacked .place{font-size:16px;overflow-wrap:anywhere}
-.map{flex:1;min-width:0}
-.drawing{position:relative}
-.drawing svg:not(.icon){display:block;overflow:visible;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:2}
-.quiet,.dashed{stroke:var(--faint)}
-.dashed{stroke-dasharray:3 6;stroke:var(--sub)}
-.drawing svg .bad{stroke:var(--faint)}
-.drawing svg .live{stroke:var(--accent);stroke-width:3}
-.drawing svg .cut{stroke:var(--bad);stroke-width:3}
-.label{position:absolute;transform:translate(-50%,-50%);display:flex;align-items:center;gap:4px;padding:0 6px;line-height:1.15;white-space:nowrap;font-weight:500}
-.label>span{overflow:hidden;text-overflow:ellipsis}
-.label.live{color:var(--accent)}.label.quiet{color:var(--sub);font-weight:400}.label.plain{font-weight:400}
-.label .icon{width:14px;height:14px}
-.label i{flex:none;width:7px;height:7px;margin-right:3px;border:1.6px solid;border-radius:50%}
-.detail{display:flex;justify-content:space-between;gap:10px;padding:0 1px 7px 2px;overflow-wrap:anywhere}
-.stacked .detail{padding-left:0}
-time{margin-left:auto;white-space:nowrap;color:var(--ink);font-variant-numeric:tabular-nums}
-footer>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;border-top:1px solid var(--line)}
-footer{margin-top:4px}
-.link{display:flex;align-items:center;gap:7px;min-height:40px;overflow-wrap:anywhere}
-.link:only-child{width:100%}
-.link .icon{color:var(--accent)}.link.bad .icon{color:inherit}
-.empty{padding:4px 0 14px;color:var(--sub)}
-.pulse{opacity:0}
-@media(prefers-reduced-motion:no-preference){
-.changed path.live:not(.tip){animation:draw 1.25s linear}
-.changed .tip{animation:arrive 1.25s linear}
-.changed .pulse{stroke:var(--accent);stroke-width:6;stroke-dasharray:5 200;animation:flow 1.35s linear}}
-@keyframes draw{from{stroke-dasharray:100;stroke-dashoffset:100}to{stroke-dasharray:100;stroke-dashoffset:0}}
-@keyframes arrive{0%,85%{opacity:0}100%{opacity:1}}
-@keyframes flow{0%{stroke-dashoffset:5;opacity:0}10%,90%{opacity:1}100%{stroke-dashoffset:-100;opacity:0}}
+b,strong{font-weight:500}em,i{font-style:normal}
+button{appearance:none;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;width:100%;border-radius:8px}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.icon{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.head{display:flex;align-items:baseline;gap:10px}
+.head b{font-size:22px;overflow-wrap:anywhere;min-width:0}.head strong{margin-left:auto;font-size:18px;white-space:nowrap}
+strong.ok{color:var(--accent)}strong.warn{color:var(--warn)}strong.bad{color:var(--bad)}strong.dim{color:var(--sub)}
+.say{margin-top:4px;overflow-wrap:anywhere}.say.ok{color:var(--sub)}
+.group{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub);margin:14px 0 2px}
+.group:after{content:"";flex:1;height:1px;background:var(--line)}
+.line{display:flex;gap:12px;padding:7px 0}
+.tile{flex:none;width:36px;height:36px;margin-top:1px;border-radius:50%;display:grid;place-items:center;background:var(--line);color:var(--sub)}
+.live .tile{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.line.bad .tile{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.off .tile,.dim .tile{background:none;box-shadow:inset 0 0 0 1px var(--calm)}
+.body{flex:1;min-width:0;align-self:center}
+.top{display:flex;align-items:baseline;gap:8px}
+.top div{flex:1;min-width:0}.top span{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:top}
+.top em{font-size:14px;color:var(--sub);white-space:nowrap}
+.live .top em{color:var(--accent);font-weight:500}.line.bad .top em{color:var(--bad);font-weight:500}
+.off .top div,.dim .top div{color:var(--sub)}
+.sub{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;font-size:13px;color:var(--sub);margin-top:2px}
+.sub b{color:var(--ink);font-weight:400}
+mark{background:none;border:1px solid;color:var(--accent);border-radius:9px;padding:0 5px;font-size:12px;line-height:16px;white-space:nowrap}
+.det{display:grid;grid-template-columns:1fr auto;gap:0 12px;font-size:13px;margin-top:2px;font-variant-numeric:tabular-nums}
+.cells{display:flex;gap:2px;margin-top:6px}
+.cells i{flex:1;height:7px;border-radius:2px;background:var(--calm)}
+.cells .a{background:var(--accent)}.cells .w{background:var(--warn)}.cells .d{background:var(--bad)}.cells .n{background:none;box-shadow:inset 0 0 0 1px var(--calm)}
+.axis{display:flex;justify-content:space-between;margin-left:48px;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+.chain{display:flex;align-items:center;margin:7px 0 3px;font-size:13px;color:var(--sub)}
+.chain span{display:flex;align-items:center;gap:5px}
+.chain i{width:10px;height:10px;border-radius:50%;border:2px solid var(--calm)}
+.chain .ok{color:var(--ink)}.chain .ok i{background:var(--accent);border-color:var(--accent)}
+.chain .no{color:var(--bad);font-weight:500}.chain .no i{background:var(--bad);border-color:var(--bad)}
+.chain u{flex:1;height:2px;margin:0 8px;background:var(--calm)}
+.chain u.ok{background:var(--accent)}.chain u.cut{background:repeating-linear-gradient(90deg,var(--bad) 0 4px,transparent 4px 8px)}
+.log{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
+.cap{font-size:13px;color:var(--sub);margin-bottom:2px}
+.event{display:flex;gap:12px;padding:4px 0}
+.event time{flex:none;min-width:36px;color:var(--sub);font-variant-numeric:tabular-nums}
+.event span{flex:1;min-width:0;overflow-wrap:anywhere}.event small{display:block;font-size:13px;color:var(--sub)}
+.event em{white-space:nowrap;color:var(--sub)}.event.now em{color:var(--bad);font-weight:500}
+.empty{color:var(--sub)}
 `;
 
-export function markup(m, config, width, measure) {
-  const head = summary(m);
-  const column = nameColumn(m.sites.map((s) => s.name), width, measure);
-  const title = `<b>${esc(config.title || "Internet")}</b>`;
-  if (!m.sites.length) return `<header>${ICONS.globe}${title}</header><div class="empty">No Keenetic routers found. Add a router in the Keenetic Router Pro integration.</div>`;
-  return `<header class="${head.tone}">${ICONS.globe}${title}<strong>${head.text}</strong></header>${
-    m.sites.map((s, i) => siteMarkup(s, i, width, column, measure)).join("")}${footerMarkup(m, width, measure)}`;
-}
-
-// ------------------------------------------------------------------ element
+// ------------------------------------------------------------------- element
 
 const Base = globalThis.HTMLElement ?? class {};
+// The recorder commits every few seconds; asking sooner misses the change itself.
+const SETTLE_MS = 7000;
+const REFRESH_MS = 300000;
+const TICK_MS = 30000;
 
 class KeeneticInternetCard extends Base {
-  static getStubConfig() {
-    return {};
+  static getStubConfig(hass) {
+    const router = hass && discover(hass, {})?.id;
+    return router ? { router } : {};
   }
 
   static async getConfigElement() {
@@ -547,12 +537,10 @@ class KeeneticInternetCard extends Base {
   }
 
   setConfig(config) {
-    for (const key of ["routers", "hide"]) {
-      if (config[key] !== undefined && !Array.isArray(config[key])) throw new Error(`"${key}" must be a list of entities`);
-    }
+    if (config.hide !== undefined && !Array.isArray(config.hide)) throw new Error('"hide" must be a list of entities');
     if (config.names !== undefined && (typeof config.names !== "object" || config.names === null)) throw new Error('"names" must map entities to names');
     this._config = config;
-    this._found = null;
+    this._entities = null;
     this._update();
   }
 
@@ -562,24 +550,63 @@ class KeeneticInternetCard extends Base {
   }
 
   connectedCallback() {
-    this._observer ??= new ResizeObserver(() => this._update(true));
-    this._observer.observe(this);
-    document.fonts?.ready.then(() => this._update(true));
+    this._clock ??= setInterval(() => this._tick(), TICK_MS);
     this._update(true);
+    this._load();
   }
 
   disconnectedCallback() {
-    this._observer?.disconnect();
     clearInterval(this._clock);
-    this._clock = null;
+    clearTimeout(this._soon);
+    this._clock = this._soon = null;
   }
 
   getCardSize() {
-    return Math.max(3, Math.ceil((this.offsetHeight || 250) / 50));
+    return Math.max(3, Math.ceil((this.offsetHeight || 350) / 50));
   }
 
   getGridOptions() {
     return { columns: 12, min_columns: 6, rows: "auto" };
+  }
+
+  _tick() {
+    if (document.hidden) return;
+    if (Date.now() - (this._loaded ?? 0) > REFRESH_MS) this._load();
+    else this._details().then(() => this._update(true));
+  }
+
+  /** Read the last day and the integration's own details. */
+  async _load() {
+    if (!this._hass || !this._router || this._loading) return;
+    this._loading = true;
+    const { detailed, plain } = watched(this._router, this._config);
+    const router = this._router.id;
+    const end = Date.now();
+    const ask = (ids, attributes) => (ids.length ? this._hass.callWS({
+      type: "history/history_during_period", entity_ids: ids, start_time: new Date(end - CELLS * HOUR * 1000).toISOString(), end_time: new Date(end).toISOString(),
+      minimal_response: !attributes, no_attributes: !attributes, significant_changes_only: false,
+    }) : {});
+    try {
+      const [a, b] = await Promise.all([ask(detailed, true), ask([...plain], false), this._details()]);
+      if (this._router?.id === router) this._history = { ...a, ...b };
+    } catch {
+      // No recorder, no past: the card still shows the present.
+      this._history = null;
+    } finally {
+      this._loaded = Date.now();
+      this._loading = false;
+    }
+    this._update(true);
+  }
+
+  async _details() {
+    if (!this._router || !this._hass) return;
+    try {
+      this._extras = await this._hass.callWS({ type: `${DOMAIN}/lines`, entry_id: this._router.entry });
+    } catch {
+      // An older integration is still running, or the router is not loaded.
+      this._extras = null;
+    }
   }
 
   _prepare() {
@@ -590,28 +617,29 @@ class KeeneticInternetCard extends Base {
       const entityId = event.target.closest("[data-id]")?.dataset.id;
       if (entityId) this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
     });
-    this._context = document.createElement("canvas").getContext("2d");
-  }
-
-  _measure(family) {
-    return (text, size) => {
-      this._context.font = `500 ${size}px ${family}`;
-      return this._context.measureText(text).width;
-    };
   }
 
   _update(force = false) {
     const hass = this._hass;
     if (!hass || !this._config || !this.isConnected) return;
-    const registryChanged = !this._found || this._entities !== hass.entities || this._devices !== hass.devices;
-    if (registryChanged) {
-      this._found = discover(hass, this._config);
-      this._watched = watched(this._found);
+    if (this._entities !== hass.entities || this._devices !== hass.devices || !this._router) {
+      const before = this._router?.id;
+      this._router = discover(hass, this._config);
+      const { detailed, plain } = watched(this._router, this._config);
+      this._ids = [detailed, [...plain, ...(this._router?.lines.map((l) => l.up) ?? [])].filter(Boolean)];
       [this._entities, this._devices] = [hass.entities, hass.devices];
+      if (this._router && this._router.id !== before) {
+        this._history = this._extras = null;
+        this._load();
+      }
+      force = true;
     }
-    const seen = this._watched.map((id) => hass.states[id]);
-    const same = !registryChanged && this._seen?.length === seen.length && seen.every((s, i) => s === this._seen[i]);
-    if (same && !force && this._dark === hass.themes?.darkMode) return;
+    const seen = this._ids.map((ids) => ids.map((id) => hass.states[id]));
+    const same = (i) => this._seen?.[i].length === seen[i].length && seen[i].every((s, j) => s === this._seen[i][j]);
+    if (this._seen && !same(0) && !this._soon) {
+      this._soon = setTimeout(() => { this._soon = null; this._load(); }, SETTLE_MS);
+    }
+    if (!force && this._seen && same(0) && same(1) && this._dark === hass.themes?.darkMode) return;
     this._seen = seen;
     this._dark = hass.themes?.darkMode;
     this._render();
@@ -620,30 +648,21 @@ class KeeneticInternetCard extends Base {
   _render() {
     this._prepare();
     this._card.classList.toggle("dark", this._dark ?? matchMedia("(prefers-color-scheme:dark)").matches);
-    const width = Math.floor(this._card.clientWidth - 30);
-    if (width < 120) return;
-    const m = model(this._found, this._hass, this._config, Date.now());
-    const html = markup(m, this._config, width, this._measure(getComputedStyle(this._card).fontFamily));
-    // Ages advance without a state change.
-    const ticking = m.sites.some((s) => s.age) || m.links.some((l) => l.age);
-    if (ticking && !this._clock) this._clock = setInterval(() => this._update(true), 30000);
-    if (!ticking) {
-      clearInterval(this._clock);
-      this._clock = null;
-    }
+    const html = markup(model(this._router, this._hass, { config: this._config, extras: this._extras, history: this._history, now: Date.now() }), this._config);
     if (html === this._html) return;
     this._html = html;
     const focused = this.shadowRoot.activeElement?.dataset.id;
-    const before = this._routes ?? {};
     this._card.innerHTML = html;
-    this._routes = Object.fromEntries(m.sites.map((s) => [s.name, s.active?.iface]));
-    this._card.querySelectorAll(".site").forEach((row, i) => {
-      const { name, active } = m.sites[i];
-      if (before[name] && active && before[name] !== active.iface) row.classList.add("changed");
-    });
     if (focused) [...this._card.querySelectorAll("button")].find((b) => b.dataset.id === focused)?.focus({ preventScroll: true });
   }
 }
+
+// -------------------------------------------------------------------- editor
+
+const PARTS = {
+  vpn: "VPN and tunnels", timeline: "Timeline of the last 24 hours", problems: "Last problems", speed: "Speed of each line", uptime: "Uptime of each line",
+  address: "IP address of each line", errors: "Errors of each line", ports: "Ethernet ports in the last problems",
+};
 
 class KeeneticInternetCardEditor extends Base {
   setConfig(config) {
@@ -657,20 +676,18 @@ class KeeneticInternetCardEditor extends Base {
   }
 
   _schema() {
-    const text = (id) => ({ name: `name ${id}`, selector: { text: {} } });
-    const entities = { entity: { multiple: true, filter: { integration: DOMAIN } } };
-    const key = (p) => p.route ?? p.observation ?? p.probes[0];
-    this._labels = { title: "Title", routers: "Routers to show, in order (any entity of each router; empty shows all)",
-      hide: "Hide (any entity of an uplink, tunnel, extender or router)" };
-    const groups = discover(this._hass, { ...this._config, names: {}, hide: [], routers: [] }).map((r) => {
-      const fields = [[key(r), `${r.name}: name on the card`],
-        ...r.wan.map((l) => [key(l), shortName(this._hass.states[l.probes[0]]?.attributes?.description || nameFromDevice(l.device))]),
-        ...r.cmap.map((t) => [key(t), `Tunnel ${t.key}`]), ...r.mesh.map((n) => [key(n), n.name])].filter(([id]) => id);
-      fields.forEach(([id, label]) => { this._labels[`name ${id}`] = label; });
-      return { type: "expandable", name: "", flatten: true, title: `Names: ${r.name}`, schema: fields.map(([id]) => text(id)) };
-    });
-    return [{ name: "title", selector: { text: {} } }, ...groups,
-      { name: "routers", selector: entities }, { name: "hide", selector: entities }];
+    const router = discover(this._hass, this._config);
+    const label = (l) => (l.kind === "cmap" ? `Tunnel ${l.id}` : this._hass.states[l.entity]?.attributes.description || l.id);
+    const lines = (router?.lines ?? []).map((l) => ({ value: l.entity, label: label(l) }));
+    this._labels = { router: "Router", name: "Name on the card", hide: "Hide lines", ...PARTS,
+      ...Object.fromEntries(lines.map((l) => [`name ${l.value}`, l.label])) };
+    return [
+      { name: "router", selector: { select: { mode: "dropdown", options: classify(this._hass).map((r) => ({ value: r.id, label: r.name })) } } },
+      { name: "name", selector: { text: {} } },
+      { type: "grid", name: "", flatten: true, schema: Object.keys(PARTS).map((name) => ({ name, selector: { boolean: {} } })) },
+      { name: "hide", selector: { select: { multiple: true, mode: "list", options: lines } } },
+      { type: "expandable", name: "", flatten: true, title: "Names of the lines", schema: lines.map((l) => ({ name: `name ${l.value}`, selector: { text: {} } })) },
+    ];
   }
 
   _update() {
@@ -681,12 +698,13 @@ class KeeneticInternetCardEditor extends Base {
       this._form.addEventListener("value-changed", (event) => {
         event.stopPropagation();
         this._config = fromForm(this._config, event.detail.value);
+        this._update();
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
       });
       this.append(this._form);
     }
-    if (this._entities !== this._hass.entities) {
-      this._entities = this._hass.entities;
+    if (this._entities !== this._hass.entities || this._shown !== this._config.router) {
+      [this._entities, this._shown] = [this._hass.entities, this._config.router];
       this._form.schema = this._schema();
     }
     this._form.hass = this._hass;
@@ -694,14 +712,17 @@ class KeeneticInternetCardEditor extends Base {
   }
 }
 
-export const toForm = (config) => ({ title: config.title ?? "", routers: config.routers ?? [], hide: config.hide ?? [],
+export const toForm = (config) => ({ router: config.router ?? "", name: config.name ?? "", hide: config.hide ?? [],
+  ...Object.fromEntries(Object.keys(DEFAULTS).map((part) => [part, shows(config, part)])),
   ...Object.fromEntries(Object.entries(config.names ?? {}).map(([id, name]) => [`name ${id}`, name])) });
 
-/** The form back to card configuration, leaving out everything that is empty. */
+/** The form back to card configuration, leaving out everything that is empty or a default. */
 export function fromForm(config, value) {
-  const { title, routers, hide, names, ...rest } = config;
+  const { router, name, hide, names, ...rest } = config;
+  for (const part of Object.keys(DEFAULTS)) delete rest[part];
   const entered = Object.entries(value).filter(([k, v]) => k.startsWith("name ") && String(v ?? "").trim());
-  return { ...rest, ...(value.title ? { title: value.title } : {}), ...(value.routers?.length ? { routers: value.routers } : {}),
+  return { ...rest, ...(value.router ? { router: value.router } : {}), ...(value.name ? { name: value.name } : {}),
+    ...Object.fromEntries(Object.entries(DEFAULTS).filter(([part, usual]) => (value[part] ?? usual) !== usual).map(([part]) => [part, value[part]])),
     ...(entered.length ? { names: Object.fromEntries(entered.map(([k, v]) => [k.slice(5), v])) } : {}),
     ...(value.hide?.length ? { hide: value.hide } : {}) };
 }
@@ -711,5 +732,5 @@ if (globalThis.customElements && !customElements.get(CARD)) {
   customElements.define(`${CARD}-editor`, KeeneticInternetCardEditor);
   globalThis.customCards = globalThis.customCards ?? [];
   globalThis.customCards.push({ type: CARD, name: "Keenetic Internet", preview: true,
-    description: "Which uplink each Keenetic router is using, what is standing by and what is down." });
+    description: "Every uplink and VPN of one Keenetic router: what is in use, what is wrong and what went wrong today." });
 }

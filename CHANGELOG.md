@@ -12,7 +12,7 @@ git log.
 
 ### ✨ Added
 
-- **Dashboard: the Keenetic Internet card shows how each router reaches the internet.** It draws the uplink in use, the standby lines and what is down, and for how long, and finds your routers by itself.
+- **Dashboard: the Keenetic Internet card shows what your internet runs on and what went wrong today.** One card is one router: every uplink and VPN with its role, devices and last 24 hours. Choose the parts it shows, from a few rows to every detail.
 
 ### ⚠️ Breaking
 

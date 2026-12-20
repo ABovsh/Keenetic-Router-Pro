@@ -1,286 +1,301 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { age, discover, fromForm, layout, markup, model, nameColumn, shortName, summary, toForm } from
+import { discover, fromForm, markup, model, span, toForm, watched } from
   "../../custom_components/keenetic_router_pro/frontend/keenetic-router-pro-card.js";
-import { home, long, NOW, outage, small } from "./fixture.mjs";
+import { ago, FIBRE, home, LTE, NOW, PENDING, PING, SITE, UNPLUGGED, VPN } from "./fixture.mjs";
 
-const measure = (text, size) => text.length * size * 0.53;
-const view = (routers, config = {}) => {
-  const hass = home(routers);
-  return { hass, ...model(discover(hass, config), hass, config, NOW) };
+const view = (spec, { config = {}, extras = null, history = true } = {}) => {
+  const hass = home(spec);
+  const router = discover(hass, config);
+  return model(router, hass, { config, extras, history: history ? hass.history : null, now: NOW });
 };
-const site = (m, name) => m.sites.find((s) => s.name === name);
+const row = (m, name) => [...m.wan, ...m.vpn].find((l) => l.name.includes(name));
+const log = (m) => m.events.map((e) => [e.text, e.name ?? null, e.length]);
 
-test("finds routers, uplinks, tunnels and mesh nodes without configuration", () => {
-  const m = view(small());
-  assert.deepEqual(m.sites.map((s) => s.name), ["Flat", "Home", "Office"]);
-  assert.deepEqual(site(m, "Home").lines.map((l) => l.name), ["Fibre", "LTE"]);
-  assert.deepEqual(m.links.map((l) => [l.kind, l.name, l.status]), [
-    ["tunnel", "Home–Office", "Tunnel up"], ["mesh", "Loft", "Mesh up"]]);
-  assert.equal(summary(m).text, "3 of 3 online");
-  assert.equal(m.updates.length, 0);
+test("one card shows one router with full names, roles, VPN and its type", () => {
+  const m = view({ lines: [FIBRE, LTE, VPN], tunnels: [SITE] });
+  assert.equal(m.name, "Home");
+  assert.deepEqual([m.status, m.tone, m.say], ["Online", "ok", "No problems in 24 h."]);
+  assert.deepEqual(m.wan.map((l) => [l.name, l.role, l.state, l.route]), [
+    ["0670000000 - Village Broadband", "Primary", "In use", true], ["LTE antenna", "Backup 1", "Ready", false]]);
+  assert.deepEqual(m.vpn.map((l) => [l.name, l.type, l.role, l.state, l.tone]), [
+    ["vpn-nl121", "WireGuard", "Backup 2", "Connected", "live"], ["office", "Site-to-site IPsec", "", "Connected", "live"]]);
 });
 
-test("configuration chooses, orders, renames and hides", () => {
-  const m = view(small(), {
-    routers: ["sensor.office_route", "sensor.home_observation"],
-    names: { "sensor.office_route": "HQ", "binary_sensor.home_line2": "Mobile", "binary_sensor.home_mesh1": "Attic" },
-    hide: ["binary_sensor.office_line3"],
-  });
-  assert.deepEqual(m.sites.map((s) => s.name), ["HQ", "Home"]);
-  assert.equal(m.sites[0].active.name, "VPN");
-  assert.deepEqual(m.sites[0].lines.map((l) => l.name), ["Line 1"]);
-  assert.equal(m.sites[1].lines[1].name, "Mobile");
-  assert.equal(m.links[1].name, "Attic");
+test("the card takes the chosen router, the first one by default, and none when there is none", () => {
+  const a = home({ key: "flat", name: "Flat" });
+  const b = home({ key: "home", name: "Home" });
+  const both = { ...a, entities: { ...b.entities, ...a.entities }, devices: { ...b.devices, ...a.devices }, states: { ...b.states, ...a.states } };
+  assert.equal(discover(both, {}).name, "Flat");
+  assert.equal(discover(both, { router: "home" }).name, "Home");
+  assert.equal(discover(both, { router: "sensor.home_route" }).name, "Home");
+  assert.equal(discover(both, { router: "gone" }), null);
+  assert.equal(discover({ ...a, entities: {}, devices: {} }, {}), null);
 });
 
-test("provider names lose contract numbers and the generic prefix", () => {
-  assert.equal(shortName("0670000000 - Village Broadband"), "Village Broadband");
-  assert.equal(shortName("ISP - Example - 093-000-00-00"), "Example");
-  assert.equal(shortName("vpn-nl121"), "vpn-nl121");
-  assert.equal(shortName("093-000-00-00"), "093-000-00-00");
+test("names, hidden lines and the VPN group follow the configuration", () => {
+  const config = { name: "NH", names: { "binary_sensor.home_line1": "Fibre", "binary_sensor.home_tunnel1": "Tunnel to the office" }, hide: ["binary_sensor.home_line2"] };
+  const m = view({ lines: [FIBRE, LTE, VPN], tunnels: [SITE] }, { config });
+  assert.equal(m.name, "NH");
+  assert.deepEqual(m.wan.map((l) => l.name), ["Fibre"]);
+  assert.equal(m.vpn[1].name, "Tunnel to the office");
+  assert.deepEqual(view({ lines: [FIBRE, VPN] }, { config: { vpn: false } }).vpn, []);
 });
 
-test("a failed main line shows the backup in use and how long the line is down", () => {
-  const m = view(outage("backup")(small));
-  const s = site(m, "Home");
-  assert.equal(s.up, true);
-  assert.equal(s.active.name, "LTE");
-  assert.equal(s.backup, true);
-  assert.equal(s.detail, "Fibre down");
-  assert.equal(s.age, "24 min");
-  assert.deepEqual(summary(m), { text: "3 of 3 online", tone: "ok" });
+test("a connected VPN is active for the whole day, whether or not a device uses it", () => {
+  const m = view({ lines: [FIBRE, VPN], tunnels: [SITE] });
+  for (const l of m.vpn) assert.equal(l.cells, "a".repeat(24));
 });
 
-test("a silent router is unknown, not offline, whatever its last readings say", () => {
-  const m = view(outage("unreachable")(small));
-  const s = site(m, "Flat");
-  assert.equal(s.up, null);
-  assert.equal(s.status, "Router unreachable");
-  assert.equal(s.detail, "Internet unknown");
-  assert.equal(s.age, "6 min");
-  assert.deepEqual(summary(m), { text: "2 online · 1 unknown", tone: "unknown" });
-});
-
-test("several faults keep their own place, state and age", () => {
-  const m = view(outage("many")(small));
-  assert.equal(site(m, "Flat").status, "No internet");
-  assert.equal(site(m, "Flat").age, "38 min");
-  assert.deepEqual(m.links.map((l) => [l.name, l.status, l.age]), [
-    ["Home–Office", "Tunnel down", "8 min"], ["Loft", "Mesh offline", "12 min"]]);
-  assert.deepEqual(summary(m), { text: "2 online · 1 offline", tone: "bad" });
-});
-
-test("no internet is dated by the last line that failed", () => {
-  const down = (age) => ({ state: "off", age });
-  const m = view(small({ home: { route: { state: "no_route" }, lines: [
-    { iface: "GigabitEthernet1", description: "Fibre", ...down(90) },
-    { iface: "UsbLte0", description: "LTE", type: "UsbLte", ...down(15) }] } }));
-  assert.equal(site(m, "Home").detail, "All lines down");
-  assert.equal(site(m, "Home").age, "15 min");
-});
-
-test("a standby line that fails is reported while the main line works", () => {
-  const m = view(small({ home: { lines: [{ iface: "GigabitEthernet1", description: "Fibre" },
-    { iface: "UsbLte0", description: "LTE", type: "UsbLte", state: "off", age: 200 }] } }));
-  const s = site(m, "Home");
-  assert.equal(s.up, true);
-  assert.equal(s.backup, false);
-  assert.equal(s.detail, "LTE down");
-  assert.equal(s.age, "3 h 20 min");
-});
-
-test("a line switched off on purpose is left out and is no fault", () => {
-  const m = view(small({ home: { lines: [{ iface: "GigabitEthernet1", description: "Fibre" },
-    { iface: "UsbLte0", description: "LTE", state: "off", disabled: true }] } }));
-  assert.deepEqual(site(m, "Home").lines.map((l) => l.name), ["Fibre"]);
-  assert.equal(site(m, "Home").problem, false);
-});
-
-test("leaving the VPN route for a provider names the failed VPN", () => {
-  const office = small()[0];
-  const m = view(small({ office: {
-    route: { state: "Vlan5", kind: "provider", label: "Line 1", provider_id: "Vlan5" },
-    lines: [{ ...office.lines[0], state: "off", age: 5 }, ...office.lines.slice(1)] } }));
-  const s = site(m, "Office");
-  assert.equal(s.active.name, "Line 1");
-  assert.equal(s.detail, "VPN down");
-  assert.equal(s.age, "5 min");
-});
-
-test("an idle VPN uplink is not drawn as a line", () => {
-  const m = view(small({ home: { lines: [{ iface: "GigabitEthernet1", description: "Fibre" },
-    { iface: "Wireguard2", description: "VPN", type: "Wireguard", role: "Backup connection 1" }] } }));
-  assert.deepEqual(site(m, "Home").lines.map((l) => l.name), ["Fibre"]);
-});
-
-test("a tunnel the router no longer has is skipped, an unmatched one keeps its own name", () => {
-  const m = view(small({
-    office: { tunnels: [{ name: "(unnamed)", state: "unavailable", restored: true }] },
-    home: { tunnels: [{ name: "to-cloud", local: "100.64.0.2", remote: "203.0.113.5" }] } }));
-  assert.deepEqual(m.links.filter((l) => l.kind === "tunnel").map((l) => l.name), ["Home: to-cloud"]);
-});
-
-test("a tunnel between two known ends is one link even after its addresses disappear", () => {
-  const gone = { tunnels: [{ name: "site-2-site", state: "off", age: 8 }] };
-  const m = view(small({ office: gone, home: gone }));
-  assert.deepEqual(m.links.filter((l) => l.kind === "tunnel").map((l) => [l.name, l.status]), [["Home–Office", "Tunnel down"]]);
-});
-
-test("firmware updates are listed without raising an alarm", () => {
-  const m = view(small({ home: { update: true }, flat: { update: true } }));
-  assert.deepEqual(m.updates.map((u) => u.name), ["Flat", "Home"]);
-  assert.equal(summary(m).tone, "ok");
-});
-
-test("an outage that started before Home Assistant did is a lower bound", () => {
-  const states = { a: { state: "off", last_changed: new Date(NOW - 30 * 60000).toISOString() },
-    old: { state: "x", last_changed: new Date(NOW - 31 * 60000).toISOString() } };
-  assert.equal(age(["a"], { states }, NOW), "over 30 min");
-  states.old.last_changed = new Date(NOW - 9000 * 60000).toISOString();
-  assert.equal(age(["a"], { states }, NOW), "30 min");
-  assert.equal(age(["a"], { states }, NOW + 3 * 86400000), "3 d 0 h");
-  assert.equal(age(["missing"], { states }, NOW), "");
-});
-
-test("the route sensor being unavailable falls back to the line that carries traffic", () => {
-  const hass = home(small());
-  hass.states["sensor.home_route"].state = "unavailable";
-  hass.states["sensor.home_route"].attributes = {};
-  let s = site(model(discover(hass, {}), hass, {}, NOW), "Home");
-  assert.equal(s.status, "Route unknown");
-  hass.states["binary_sensor.home_line1"].attributes.defaultgw = true;
-  s = site(model(discover(hass, {}), hass, {}, NOW), "Home");
-  assert.equal(s.active.name, "Fibre");
-});
-
-test("a hidden backup still counts, and is drawn while it carries the traffic", () => {
-  const routers = outage("backup")(small);
-  const hide = ["binary_sensor.home_line2"];
-  const s = site(view(routers, { hide }), "Home");
-  assert.equal(s.up, true);
-  assert.equal(s.active.name, "LTE");
-  assert.deepEqual(s.lines.map((l) => l.name), ["Fibre", "LTE"]);
-  assert.deepEqual(site(view(small(), { hide }), "Home").lines.map((l) => l.name), ["Fibre"]);
-});
-
-test("several default routes name no line as the one in use", () => {
-  const hass = home(small({ home: { route: { state: "multiple_defaults" } } }));
-  for (const i of [1, 2]) hass.states[`binary_sensor.home_line${i}`].attributes.defaultgw = true;
-  assert.equal(site(model(discover(hass, {}), hass, {}, NOW), "Home").active ?? null, null);
-});
-
-test("a backup is recognised by priority when the router calls it the default connection", () => {
-  const hass = home(outage("backup")(small));
-  const label = (i, role_label) => { hass.states[`binary_sensor.home_line${i}`].attributes.role_label = role_label; };
-  label(1, "Backup connection 1");
-  label(2, "Default connection");
-  const s = site(model(discover(hass, {}), hass, {}, NOW), "Home");
-  assert.equal(s.active.name, "LTE");
-  assert.equal(s.backup, true);
-});
-
-test("a router with two tunnels is paired by both ends, in any order", () => {
-  const tunnels = [
-    { name: "Branch", local: "192.0.2.1", remote: "198.51.100.1" },
-    { name: "Cloud", local: "192.0.2.1", remote: "203.0.113.1", state: "off" },
-  ];
-  for (const own of [tunnels, [...tunnels].reverse()]) {
-    const m = view([{ key: "hub", name: "Hub", tunnels: own },
-      { key: "office", name: "Office", tunnels: [{ name: "HQ", local: "198.51.100.1", remote: "192.0.2.1" }] }]);
-    assert.deepEqual(Object.fromEntries(m.links.map((l) => [l.name, l.status])),
-      { "Hub–Office": "Tunnel up", "Hub: Cloud": "Tunnel down" });
+test("VPN types get their usual names", () => {
+  const types = { OpenVPN: "OpenVPN", SSTP: "SSTP", L2TP: "L2TP", PPTP: "PPTP", OpenConnect: "OpenConnect", IKE: "IKEv2", ZeroTier: "ZeroTier", Proxy: "Proxy", Gre: "GRE", EoIP: "EoIP", IPIP: "IPIP" };
+  for (const [type, name] of Object.entries(types)) {
+    const m = view({ lines: [FIBRE, { ...VPN, type }] });
+    assert.equal(m.vpn[0]?.type, name);
   }
 });
 
-// Drawing ---------------------------------------------------------------
-
-const boxes = (d) => d.labels.map((l) => {
-  const w = Math.min(l.width, l.max);
-  return { text: l.text, l: l.x - w / 2, r: l.x + w / 2, t: l.y - 9, b: l.y + 9 };
+test("every line that carries traffic is in use, not only the default route", () => {
+  const m = view({ lines: [{ ...VPN, priority: 64000, defaultgw: true }, { ...FIBRE, download: 2e6 }, { ...LTE, download: 9, unit: "Mbit/s" }, { description: "Spare" }] });
+  assert.deepEqual(m.wan.map((l) => l.state), ["In use", "In use", "Ready"]);
+  assert.deepEqual(m.wan.map((l) => l.role), ["Backup 1", "Backup 2", "Backup 3"]);
+  assert.equal(m.vpn[0].state, "In use");
+  assert.equal(m.vpn[0].route, true);
+  assert.equal(m.vpn[0].role, "Primary");
 });
 
-function assertClean(d, width, where) {
-  const all = boxes(d);
-  for (const b of all) {
-    assert.ok(b.l >= 10 && b.r <= width - 10, `${where}: "${b.text}" leaves the drawing (${b.l}..${b.r} of ${width})`);
-    assert.ok(b.t >= -4 && b.b <= d.height + 4, `${where}: "${b.text}" leaves the row`);
-  }
-  for (const a of all) for (const b of all) {
-    if (a !== b) assert.ok(a.r <= b.l || b.r <= a.l || a.b <= b.t + 4 || b.b <= a.t + 4, `${where}: "${a.text}" overlaps "${b.text}"`);
-  }
-}
-
-test("labels never overlap or leave the drawing, for short and long names on narrow and wide cards", () => {
-  for (const homes of [small, long]) for (const kind of ["fine", "backup", "unreachable", "tunnel", "many"]) {
-    const m = view(outage(kind)(homes));
-    for (const width of [200, 240, 280, 330, 460, 800]) for (const s of m.sites) {
-      for (const compact of [false, true]) {
-        assertClean(layout(s, width, measure, compact), width, `${homes.name} ${kind} ${s.name} at ${width}`);
-      }
-    }
-  }
+test("the provider under a VPN is in use when the router names it", () => {
+  const m = view({ lines: [{ ...VPN, priority: 64000 }, FIBRE, LTE], routeAttributes: { kind: "tunnel", provider_id: "GigabitEthernet1" } });
+  assert.deepEqual(m.wan.map((l) => l.state), ["In use", "Ready"]);
+  assert.equal(m.vpn[0].via, "via Backup 1");
 });
 
-test("short names share one row, long names get a lane each and stay whole", () => {
-  const calm = layout(site(view(small()), "Home"), 290, measure);
-  assert.equal(calm.kind, "weave");
-  assert.equal(calm.height, 46);
-  const lanes = layout(site(view(long()), "Country house"), 330, measure);
-  assert.equal(lanes.kind, "lanes");
-  assert.ok(lanes.labels.every((l) => l.width <= l.max), "no label is cut");
-  const tunnel = layout(site(view(long()), "Main office, third floor"), 330, measure);
-  assert.equal(tunnel.kind, "tunnel");
-  assert.equal(tunnel.labels.length, 3);
+test("details from the integration add devices, balancing and the line under a VPN", () => {
+  const extras = { lines: {
+    GigabitEthernet1: { devices: 5, shared: false }, UsbLte0: { devices: 0, shared: false },
+    Wireguard2: { devices: 22, shared: false, via: "GigabitEthernet1" } } };
+  const m = view({ lines: [FIBRE, LTE, VPN] }, { extras });
+  assert.equal(row(m, "Village").devices, "5 devices + VPN");
+  assert.equal(row(m, "LTE").devices, "");
+  assert.deepEqual([row(m, "vpn").state, row(m, "vpn").devices, row(m, "vpn").via], ["In use", "22 devices", "via Primary"]);
+
+  const both = { lines: { GigabitEthernet1: { devices: 12, shared: true }, UsbLte0: { devices: 12, shared: true } } };
+  const balanced = view({ lines: [{ ...FIBRE, download: 64e6 }, { ...LTE, download: 36e6 }] }, { extras: both });
+  assert.deepEqual(balanced.wan.map((l) => [l.state, l.share]), [["In use", "Balanced 64%"], ["In use", "Balanced 36%"]]);
+  const idle = view({ lines: [FIBRE, LTE] }, { extras: both });
+  assert.deepEqual(idle.wan.map((l) => l.share), ["Balanced", "Balanced"]);
 });
 
-test("a name wider than the card is limited, never spilled", () => {
-  const m = view(small({ flat: { lines: [{ iface: "GigabitEthernet1", description: "W".repeat(90) }] } }));
-  const d = layout(site(m, "Flat"), 250, measure);
-  assertClean(d, 250, "one very long name");
-  assert.ok(d.labels[0].width > d.labels[0].max);
+test("a VPN that is not an uplink comes from the integration", () => {
+  const extras = { lines: {}, tunnels: [{ id: "OpenVPN0", name: "Parents", type: "OpenVPN", up: true }, { id: "Wireguard5", name: "Old", type: "Wireguard", up: null }] };
+  const m = view({ lines: [FIBRE] }, { extras });
+  assert.deepEqual(m.vpn.map((l) => [l.name, l.type, l.state, l.cells]), [["Parents", "OpenVPN", "Connected", ""], ["Old", "WireGuard", "Off", ""]]);
 });
 
-test("three providers are drawn as three lanes", () => {
-  const m = view(small({ home: { lines: ["One", "Two", "Three"].map((description, i) => ({ iface: `G${i}`, description })) } }));
-  const d = layout(site(m, "Home"), 290, measure);
-  assert.equal(d.kind, "lanes");
-  assert.equal(d.labels.length, 3);
+test("port up without internet: what fails, for how long and who carries the traffic", () => {
+  const m = view({ lines: [{ ...FIBRE, state: "off", attributes: PING, past: [[1500, "on", { ping_check_status: "pass" }], [24, "off"]] }, LTE],
+    route: "UsbLte0", routePast: [[1500, "GigabitEthernet1"], [24, "UsbLte0"]] });
+  assert.deepEqual([m.status, m.tone], ["On backup", "warn"]);
+  assert.equal(m.say, "0670000000 - Village Broadband has had no internet for 24 min. Its port and address are fine, so it’s likely the provider.");
+  assert.deepEqual([m.wan[0].state, m.wan[0].tone, m.wan[0].chain], ["No internet", "bad", ["ok", "ok", "no"]]);
+  assert.equal(m.wan[0].role, "Primary");
+  assert.equal(m.wan[1].state, "In use");
+  assert.equal(m.wan[0].cells, "a".repeat(23) + "d");
+  assert.deepEqual(log(m), [["No internet", "0670000000 - Village Broadband", "Now"]]);
 });
 
-test("place names use a side column only when every one of them fits", () => {
-  assert.equal(nameColumn(["OP", "NH", "PP"], 330, measure).stacked, false);
-  const two = nameColumn(["Country house", "Office"], 330, measure);
-  assert.equal(two.stacked, false);
-  assert.ok(two.width <= 100);
-  assert.equal(nameColumn(["Grandmother's apartment", "Office"], 330, measure).stacked, true);
+test("port down points at the cable, a missing address at the provider", () => {
+  const down = view({ lines: [{ ...FIBRE, state: "off", attributes: UNPLUGGED, past: [[1500, "on", { summary_layers: undefined }], [6, "off"]] }, LTE], route: "UsbLte0" });
+  assert.equal(down.wan[0].state, "Port down");
+  assert.match(down.say, /port has been down for 6 min\. Check the cable/);
+  assert.deepEqual(down.wan[0].chain, ["no", "", ""]);
+  const lease = view({ lines: [{ ...FIBRE, state: "off", attributes: { ...PENDING, public_ip: null }, past: [[1500, "on", { summary_layers: undefined }], [38, "off"]] }] });
+  assert.deepEqual([lease.status, lease.tone, lease.wan[0].state], ["No internet", "bad", "No address"]);
+  assert.match(lease.say, /has had no address for 38 min\. The port is fine/);
 });
 
-// Card and editor ---------------------------------------------------------
-
-test("names are escaped in the markup", () => {
-  const m = view(small({ flat: { name: "<img src=x>", lines: [{ iface: "G1", description: "A & \"B\" <b>" }] } }));
-  const html = markup(m, { title: "<i>" }, 330, measure);
-  assert.doesNotMatch(html, /<img|<i>&|"B"/);
-  assert.match(html, /&#60;img src=x&#62;/);
+test("a short loss of the address is found although Connected stayed on", () => {
+  const m = view({ lines: [{ ...FIBRE, past: [[1500, "on"], [120, "on", PENDING], [118, "on"]], sessions: [9000, 119] }, LTE],
+    routePast: [[1500, "GigabitEthernet1"], [120, "UsbLte0"], [118, "GigabitEthernet1"]] });
+  assert.deepEqual([m.status, m.tone], ["Online", "ok"]);
+  assert.deepEqual(log(m), [["Lost its address", "0670000000 - Village Broadband", "2 min"]]);
+  assert.equal(m.wan[0].cells[22], "w");
+  assert.equal(m.wan[1].cells[22], "a");
+  assert.equal(m.wan[1].cells[21], "o");
+  assert.match(m.say, /^1 short problem (today |yesterday )?at \d\d:\d\d\. None since\.$/);
 });
 
-test("the backup state is written out when its name leaves no room on the line", () => {
-  const html = markup(view(outage("backup")(long)), {}, 330, measure);
-  assert.match(html, /On backup · Village Broadband down/);
-  assert.doesNotMatch(markup(view(outage("backup")(small)), {}, 330, measure), /On backup/);
+test("a reconnect shorter than a poll is visible by the session start", () => {
+  const m = view({ lines: [{ ...FIBRE, sessions: [9000, 300] }] });
+  assert.deepEqual(log(m), [["Reconnected", "0670000000 - Village Broadband", ""]]);
+  const jitter = view({ lines: [{ ...FIBRE, sessions: [300.05, 300] }] });
+  assert.deepEqual(log(jitter), []);
 });
 
-test("one router needs no count, none explains itself", () => {
-  const one = home(small().slice(2));
-  assert.equal(summary(model(discover(one, {}), one, {}, NOW)).text, "Online");
-  assert.match(markup({ sites: [], links: [], updates: [] }, {}, 330, measure), /No Keenetic routers found/);
+test("a restart explains every line it took down", () => {
+  const blip = [[1500, "on"], [3, "off", UNPLUGGED], [1, "on"]];
+  const m = view({ lines: [{ ...FIBRE, past: blip, sessions: [9000, 2] }, { ...LTE, sessions: [9000, 2] }], tunnels: [{ ...SITE, past: blip }],
+    boots: [9000, 3], observationPast: [[1500, "current"], [4, "unreachable"], [2, "current"]] });
+  assert.deepEqual(log(m), [["Router restarted", null, "2 min"]]);
+  assert.equal(m.say, "The router restarted 3 min ago. All lines are back.");
+  assert.equal(m.wan[0].cells[23], "w");
 });
 
-test("the editor keeps unknown options and drops empty ones", () => {
-  const config = { type: "custom:keenetic-internet-card", grid_options: { columns: 6 }, names: { "sensor.a": "A" }, title: "T" };
-  const form = toForm(config);
-  assert.equal(form["name sensor.a"], "A");
-  assert.deepEqual(fromForm(config, { ...form, title: "", "name sensor.a": " ", "name sensor.b": "B", hide: ["sensor.c"] }),
-    { type: "custom:keenetic-internet-card", grid_options: { columns: 6 }, names: { "sensor.b": "B" }, hide: ["sensor.c"] });
+test("restarts of Home Assistant are not outages", () => {
+  const gap = [[1500, "on"], [300, "unavailable", {}], [297, "on"]];
+  const m = view({ lines: [{ ...FIBRE, past: gap }], tunnels: [{ ...SITE, past: gap }], observationPast: [[1500, "current"], [300, "unavailable"], [297, "current"]] });
+  assert.deepEqual([m.say, log(m)], ["No problems in 24 h.", []]);
+  assert.equal(m.wan[0].cells, "a".repeat(24));
+});
+
+test("a failed VPN is a problem of its own and says where its devices went", () => {
+  const broken = { ...VPN, state: "off", attributes: { link_state: "up" }, past: [[1500, "on"], [4, "off"]] };
+  const extras = { lines: { GigabitEthernet1: { devices: 27 }, Wireguard2: { devices: 0, moved: 22, to: "GigabitEthernet1" } } };
+  const m = view({ lines: [{ ...FIBRE, description: "Fibre" }, broken] }, { extras });
+  assert.deepEqual([m.status, m.tone, m.vpn[0].state], ["VPN down", "warn", "No answer"]);
+  assert.equal(m.say, "vpn-nl121 has been down for 4 min. Its 22 devices now use Fibre without VPN.");
+  const site = view({ lines: [FIBRE], tunnels: [{ ...SITE, state: "off", past: [[1500, "on"], [9, "off"]] }] });
+  assert.deepEqual([site.status, site.say], ["Tunnel down", "office has been down for 9 min."]);
+});
+
+test("a failed standby line is named, a line down all day stays quiet", () => {
+  const spare = (minutes) => ({ ...LTE, state: "off", attributes: UNPLUGGED, past: minutes > 1440 ? [[1500, "off"]] : [[1500, "on", { summary_layers: undefined }], [minutes, "off"]] });
+  const fresh = view({ lines: [FIBRE, spare(30)] });
+  assert.deepEqual([fresh.status, fresh.tone, fresh.wan[1].tone], ["One line down", "warn", "bad"]);
+  const old = view({ lines: [FIBRE, spare(2000)] });
+  assert.deepEqual([old.status, old.wan[1].tone, old.wan[1].state, old.say], ["Online", "off", "Port down", "No problems in 24 h."]);
+  assert.equal(old.wan[1].cells, "n".repeat(24));
+  const main = view({ lines: [{ ...FIBRE, ...spare(2000), description: "Main" }, LTE], route: "UsbLte0" });
+  assert.deepEqual([main.status, main.say], ["On backup", "Main port has been down for over 24 h. Check the cable and the provider’s box."]);
+});
+
+test("lines switched off on purpose are shown as off and never as a problem", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, state: "off", attributes: { link_state: "down", summary_layers: { conf: "disabled", link: "disabled" } } }], tunnels: [{ ...SITE, state: "off", off: true }] });
+  assert.deepEqual([m.status, m.wan[1].state, m.wan[1].tone, m.vpn[0].state], ["Online", "Off", "off", "Off"]);
+  assert.deepEqual(m.events, []);
+});
+
+test("without fresh router data nothing is claimed", () => {
+  const m = view({ observation: "unreachable", observationPast: [[1500, "current"], [6, "unreachable"]] });
+  assert.deepEqual([m.status, m.tone, m.wan[0].state], ["No data", "dim", "Unknown"]);
+  assert.equal(m.say, "The router has not answered for 6 min. It may be off or restarting.");
+  assert.deepEqual(log(m), [["Router not answering", null, "Now"]]);
+  const line = view({ lines: [{ ...FIBRE, state: "unavailable" }] });
+  assert.equal(line.wan[0].state, "Unknown");
+  assert.equal(line.status, "No data");
+});
+
+test("traffic that moved without a failure is still told", () => {
+  const m = view({ lines: [FIBRE, LTE], routePast: [[1500, "GigabitEthernet1"], [200, "UsbLte0"], [180, "GigabitEthernet1"]] });
+  assert.deepEqual(log(m), [["Traffic moved here", "LTE antenna", "20 min"]]);
+});
+
+test("Ethernet ports join the problems on request", () => {
+  const spec = { ports: [{ label: "2", past: [[1500, "up"], [200, "down"], [190, "up"]] }, { label: "3", state: "down" }] };
+  assert.deepEqual(log(view(spec)), []);
+  assert.deepEqual(log(view(spec, { config: { ports: true } })), [["Port 2 lost its link", null, "10 min"]]);
+});
+
+test("several finished problems are summed up with their hours", () => {
+  const past = [[1500, "on"], [600, "off", PING], [599, "on"], [580, "off", PING], [578, "on"], [570, "off", PING], [569, "on"]];
+  const m = view({ lines: [{ ...FIBRE, past }] });
+  assert.match(m.say, /^3 short problems .*\d\d:\d\d–\d\d:\d\d\. None since\.$/);
+  const long = view({ lines: [{ ...FIBRE, past: [[1500, "on"], [600, "off", PING], [540, "on"]] }] });
+  assert.match(long.say, /^1 problem .*at \d\d:\d\d, 1 h long\. None since\.$/);
+  assert.equal(long.wan[0].cells.includes("d"), true);
+});
+
+test("without history the card makes no promise about the past", () => {
+  const m = view({ lines: [FIBRE] }, { history: false });
+  assert.deepEqual([m.status, m.say, m.wan[0].cells], ["Online", "", ""]);
+  const down = view({ lines: [{ ...FIBRE, state: "off", attributes: PING, past: [[12, "off"]] }] }, { history: false });
+  assert.match(down.say, /no internet for 12 min/);
+});
+
+test("speed, uptime, address and errors are optional", () => {
+  const spec = { lines: [{ ...FIBRE, download: 14.2e6, upload: 360e3, sessions: [9000] }] };
+  const extras = { lines: { GigabitEthernet1: { devices: 1, errors: 3 } } };
+  const html = (config) => markup(view(spec, { extras, config }), config);
+  const plain = html({});
+  for (const text of ["Mbit/s", "Up 6 d", "192.0.2.1", "errors"]) assert.ok(!plain.includes(text), text);
+  const full = html({ speed: true, uptime: true, address: true, errors: true });
+  for (const text of ["↓ 14 ↑ 0.4 Mbit/s", "Up 6 d 6 h", "192.0.2.1", "3 errors"]) assert.ok(full.includes(text), text);
+  const bare = html({ timeline: false, problems: false });
+  assert.ok(!bare.includes('class="cells"') && !bare.includes("Last problems"));
+});
+
+test("markup escapes names, opens entities and describes itself to screen readers", () => {
+  const html = markup(view({ lines: [{ ...FIBRE, description: "<b>Fibre</b>" }] }), {});
+  assert.ok(html.includes("&#60;b&#62;Fibre") && !html.includes("<b>Fibre"));
+  assert.ok(html.includes('data-id="binary_sensor.home_line1"'));
+  assert.ok(html.includes('aria-label="Last 24 hours: no problems"'));
+  assert.match(markup(null, {}), /No Keenetic router found/);
+});
+
+test("only the needed entities are watched and read from history", () => {
+  const hass = home({ lines: [FIBRE], tunnels: [SITE], ports: [{ label: "2" }] });
+  const w = watched(discover(hass, {}), {});
+  assert.ok(w.detailed.includes("binary_sensor.home_line1") && w.detailed.includes("binary_sensor.home_tunnel1"));
+  assert.ok(w.plain.includes("sensor.home_route") && w.plain.includes("sensor.home_line1_download"));
+  assert.ok(!w.plain.includes("sensor.home_port_2") && !w.plain.includes("sensor.home_line1_upload"));
+  assert.ok(watched(discover(hass, {}), { ports: true }).plain.includes("sensor.home_port_2"));
+});
+
+test("the editor form keeps defaults and foreign options out of the configuration", () => {
+  const config = { type: "custom:keenetic-internet-card", router: "home", speed: true, names: { "binary_sensor.home_line1": "Fibre" }, grid_options: { columns: 6 } };
+  assert.deepEqual(fromForm(config, toForm(config)), config);
+  assert.deepEqual(fromForm({ type: "x" }, { ...toForm({}), vpn: false, "name binary_sensor.a": " " }), { type: "x", vpn: false });
+  assert.deepEqual(toForm({}).timeline, true);
+});
+
+test("durations read naturally", () => {
+  assert.deepEqual([0.4, 24, 60, 135, 1440, 9000].map(span), ["1 min", "24 min", "1 h", "2 h 15 min", "1 d", "6 d 6 h"]);
+});
+
+test("the site name set on the router titles the card, a name in the card settings wins", () => {
+  const extras = { site: "Lake house", lines: {} };
+  assert.equal(view({}, { extras }).name, "Lake house");
+  assert.equal(view({}, { extras: { site: null, lines: {} } }).name, "Home");
+  assert.equal(view({}, { extras, config: { name: "Cabin" } }).name, "Cabin");
+});
+
+test("a reconnect lasts as long as the traffic was away", () => {
+  const m = view({ lines: [{ ...FIBRE, sessions: [9000, 120] }, LTE], routePast: [[1500, "GigabitEthernet1"], [122, "UsbLte0"], [119, "GigabitEthernet1"]] });
+  assert.deepEqual(log(m), [["Reconnected", "0670000000 - Village Broadband", "3 min"]]);
+});
+
+test("a line with traffic in the last hour is in use through a quiet minute", () => {
+  const rates = (minutes) => [[1500, "2000000"], [minutes, "0"]];
+  const states = [20, 90].map((minutes) => view({ lines: [FIBRE, { ...LTE, rates: rates(minutes) }] }).wan[1].state);
+  assert.deepEqual(states, ["In use", "Ready"]);
+});
+
+test("Ethernet ports never count as internet problems in the headline", () => {
+  const spec = { ports: [{ label: "2", past: [[1500, "up"], [200, "down"], [190, "up"]] }] };
+  assert.equal(view(spec, { config: { ports: true } }).say, "No problems in 24 h.");
+});
+
+test("problems on both sides of midnight name the last one", () => {
+  const past = [[1500, "on"], [1380, "off", PING], [1379, "on"], [5, "off", PING], [4, "on"]];
+  assert.match(view({ lines: [{ ...FIBRE, past }] }).say, /^2 short problems in 24 h, the last one at \d\d:\d\d\.$/);
+});
+
+test("a site-to-site tunnel is connected, its traffic is not counted as internet use", () => {
+  const hass = home({ lines: [FIBRE], tunnels: [SITE] });
+  hass.entities["sensor.home_tunnel_rx"] = { entity_id: "sensor.home_tunnel_rx", device_id: "home_tunnel1", platform: "keenetic_router_pro" };
+  hass.states["sensor.home_tunnel_rx"] = { entity_id: "sensor.home_tunnel_rx", state: "900000", last_updated: new Date(NOW - 60000).toISOString(),
+    attributes: { device_class: "data_rate", unit_of_measurement: "bit/s", icon: "mdi:download-network" } };
+  assert.equal(model(discover(hass, {}), hass, { history: hass.history, now: NOW }).vpn[0].state, "Connected");
+});
+
+test("only the last 24 hours and the lines on the card count", () => {
+  const blip = [[1500, "on"], [300, "off", PING], [299, "on"]];
+  const hass = home({ lines: [FIBRE, { ...LTE, past: blip }] });
+  hass.history["sensor.home_line1_uptime"] = [{ s: new Date((ago(9000)) * 1000).toISOString(), lu: ago(1500) }, { s: new Date(ago(1460) * 1000).toISOString(), lu: ago(1459) }];
+  hass.states["sensor.home_line1_uptime"].state = new Date(ago(1460) * 1000).toISOString();
+  const say = (config) => model(discover(hass, config), hass, { config, history: hass.history, now: NOW }).say;
+  assert.match(say({}), /^1 short problem /);
+  assert.equal(say({ hide: ["binary_sensor.home_line2"] }), "No problems in 24 h.");
+  const hidden = view({ lines: [FIBRE, { ...LTE, state: "off", attributes: PING, past: [[1500, "on"], [30, "off"]] }] }, { config: { hide: ["binary_sensor.home_line2"] } });
+  assert.equal(hidden.status, "Online");
 });

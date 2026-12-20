@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 import aiohttp
 
 from ...const import DOMAIN, FIELD_CONNECTED, RCI_HOTSPOT_HOST_PATHS
-from ...utils import is_client_online, normalize_mac
+from ...utils import coerce_bool, is_client_online, normalize_mac
 from ..errors import KeeneticApiError
 from ..helpers import (
     _dict_items,
@@ -21,7 +21,20 @@ from ..helpers import (
 _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.clients")
 
 
+def _permitted_lines(permit: Any) -> List[str]:
+    """Return the lines a connection policy may use, in its order of preference."""
+    rows = [permit] if isinstance(permit, dict) else permit if isinstance(permit, list) else []
+    return [
+        str(row["interface"]) for row in rows
+        if isinstance(row, dict) and row.get("interface")
+        and not coerce_bool(row.get("no")) and coerce_bool(row.get("enabled", True))
+    ]
+
+
 class ClientsMixin:
+    # Lines and balancing of each policy, kept from the last policy read.
+    policy_routes: Dict[str, Dict[str, Any]] = {}
+
     async def async_get_clients(self) -> List[Dict[str, Any]]:
         self._hotspot_read_unsupported = False
         last_data: Any = None
@@ -169,11 +182,17 @@ class ClientsMixin:
             return {}
 
         policies = {}
+        routes: Dict[str, Dict[str, Any]] = {}
         for policy_id, policy_data in data.items():
             if isinstance(policy_data, dict):
                 desc = policy_data.get("description") or policy_id
                 policies[policy_id] = str(desc)
+                routes[policy_id] = {
+                    "lines": _permitted_lines(policy_data.get("permit")),
+                    "multipath": coerce_bool(policy_data.get("multipath")),
+                }
 
+        self.policy_routes = routes
         return policies
 
     async def async_get_host_policies(self) -> Dict[str, Dict[str, Any]]:
