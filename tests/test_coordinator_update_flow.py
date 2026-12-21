@@ -402,7 +402,7 @@ def test_neighbour_merge_prefers_live_hotspot_last_seen() -> None:
 
 
 def test_coordinator_fast_refresh_reuses_slow_cached_data_and_rates() -> None:
-    """Fast ticks reuse slow data and preserve cached WAN/crypto throughput."""
+    """Fast ticks reuse slow data and cached crypto-map throughput."""
     client = FakeKeeneticClient()
     coordinator = KeeneticCoordinator(object(), client)  # type: ignore[arg-type]
 
@@ -427,8 +427,8 @@ def test_coordinator_fast_refresh_reuses_slow_cached_data_and_rates() -> None:
     assert second["host_policies"] == {"cached": {"policy": "Policy1"}}
     assert second["ndns"] == {"cached": True}
     assert second["new_clients"] == set()
-    assert second["wan_interfaces"][0]["rx_throughput"] == pytest.approx(9.0)
-    assert second["wan_interfaces"][0]["tx_throughput"] == pytest.approx(11.0)
+    # WAN counters are resampled every tick; crypto-map rates stay cached.
+    assert second["wan_interfaces"][0]["_sample_ts"] > 1.0
     assert second["crypto_maps"]["SITE"]["_sample_ts"] == pytest.approx(1.0)
     assert second["crypto_maps"]["SITE"]["rx_throughput"] == pytest.approx(7.0)
     assert second["crypto_maps"]["SITE"]["tx_throughput"] == pytest.approx(8.0)

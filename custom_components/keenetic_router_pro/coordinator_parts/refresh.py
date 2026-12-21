@@ -60,7 +60,13 @@ class RefreshPlan:
 
     def __post_init__(self, needs_clients: bool, needs_policies: bool) -> None:
         switches = {source for source, _generation in self.pending.switches}
-        due = {Source.SYSTEM, Source.INTERFACES, Source.NEIGHBOURS, Source.PING_CHECK}
+        # Throughput, Wi-Fi, VPN and WAN status follow every tick. Wi-Fi, VPN and
+        # WAN status are projections of the interface read; throughput adds one
+        # small interface-counter batch per tick.
+        due = {
+            Source.SYSTEM, Source.INTERFACES, Source.NEIGHBOURS, Source.PING_CHECK,
+            Source.INTERFACE_STATS, Source.WIFI, Source.WAN_STATUS, Source.VPN,
+        }
         due.update(switches)
         # Changing an AP can disconnect both its clients and wireless backhaul.
         mesh_due = self.slow_refresh or self.pending.mesh is not None or Source.WIFI in switches
@@ -71,13 +77,7 @@ class RefreshPlan:
         if needs_clients or mesh_due:
             due.add(Source.HOSTS)
         if self.medium_refresh:
-            due.update((
-                Source.INTERFACE_STATS, Source.SYSTEM_GAUGES,
-                Source.WIFI, Source.WAN_STATUS, Source.VPN,
-            ))
-        # A VPN can also be an uplink. Both projections use the same interfaces.
-        if switches.intersection((Source.WAN_STATUS, Source.VPN)):
-            due.update((Source.WAN_STATUS, Source.VPN))
+            due.add(Source.SYSTEM_GAUGES)
         if needs_policies and (self.slow_refresh or self.pending.host_policies is not None):
             due.add(Source.HOST_POLICIES)
         if self.very_slow_refresh:

@@ -384,9 +384,15 @@ class _WanLinkActiveMixin(LinkActiveMixin):
 class _WanBytesBase(
     _WanLinkActiveMixin, SourceFreshnessMixin, CounterDeadbandMixin, _WanSensorBase
 ):
-    """Shared RX/TX byte counter base."""
+    """Shared RX/TX byte counter base.
+
+    Provider lines keep hourly statistics for monthly traffic (a metered backup
+    line has a quota). Tunnels do not, as for Downtime: their traffic also runs
+    over a provider line.
+    """
     _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_state_class = None
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn", "sstp"})
     _attr_native_unit_of_measurement = UnitOfInformation.BYTES
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     # A counter reset (router reboot) is a move far larger than the band, so
@@ -397,6 +403,14 @@ class _WanBytesBase(
     # native_value reads rx_bytes/tx_bytes — fields the WanEntity base
     # ignores for change-detection. Opt out so counters actually update.
     _FINGERPRINT_IGNORE = frozenset()
+
+    def __init__(
+        self, coordinator: KeeneticCoordinator, entry: ConfigEntry, wan_id: str
+    ) -> None:
+        super().__init__(coordinator, entry, wan_id)
+        wan_type = str((self._wan or {}).get("type") or "").lower()
+        if wan_type in self._TUNNEL_TYPES:
+            self._attr_state_class = None
 
     @property
     def native_value(self) -> int | None:

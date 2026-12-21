@@ -307,10 +307,12 @@ async def test_rate_after_a_missed_sample_spans_the_whole_gap(monkeypatch, gap) 
             await _tick(coordinator, session)
             trace.append(sensor.native_value if sensor.available else None)
     rate = 8_000_000
-    assert trace[2:4] == [rate] * 2
-    assert trace[4:6] == [None if gap else rate] * 2
-    assert 0 not in trace[6:8]
-    assert trace[8:] == [rate, rate, 0]
+    # Interface counters are sampled every tick; the sample after a missed one
+    # divides the bytes by the whole two-minute gap, so it is not a spike.
+    assert trace[1:4] == [rate] * 3
+    assert trace[4] == (None if gap else rate)
+    assert trace[5:9] == [rate] * 4
+    assert trace[9:] == [0, 0]
 
 
 # --- Clients ---

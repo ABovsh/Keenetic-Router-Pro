@@ -80,14 +80,14 @@ async def test_fast_tick_follows_a_failover() -> None:
     assert data["active_wan"] == ids[1]
 
 
-async def test_fast_tick_still_skips_the_medium_stage_two_reads() -> None:
+async def test_fast_tick_reads_throughput_wifi_and_vpn() -> None:
     client, coordinator, _ = await _primed()
     client.calls.clear()
 
     await _updated_data(coordinator)
 
-    for skipped in ("wifi", "wireguard", "interface_stats", "traffic_stats"):
-        assert client.calls.get(skipped, 0) == 0
+    for every_tick in ("wifi", "wireguard", "interface_stats", "traffic_stats"):
+        assert client.calls.get(every_tick, 0) == 1
 
 
 # ---------- Last Seen ----------

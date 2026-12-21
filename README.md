@@ -113,6 +113,18 @@ Open **Keenetic Router Pro → Configure**. Use **Clients to track** to choose d
 | `basic` | IP, Wi-Fi Session, Last Seen and Connection Type |
 | `off` | None. Presence tracking and client controls still work. |
 
+## How often readings update
+
+| Every | Readings |
+| --- | --- |
+| 1 minute | Uplink state and internet checks, failover, traffic and throughput, Wi-Fi, VPN tunnels, ports, client presence |
+| 2 minutes | CPU, memory, connections |
+| 3 minutes | Mesh extenders, IPsec tunnels, client connection policies |
+| 15 minutes | Firmware version, KeenDNS, the list of connection policies |
+| 1 day | Firmware update check (every 15 minutes after a failed check) |
+
+A change you make from Home Assistant is read back right away. An uplink's **RX Bytes** and **TX Bytes** keep long-term statistics, so a **Statistics graph** card can show traffic per day or month.
+
 ## Troubleshooting
 
 **HTTPS or sign-in fails.** Check that Home Assistant can reach the **Host** on the chosen **Port** and that the certificate matches the hostname. Confirm the router user has **Web interface** permission. If the router rejects the token, create a new one.

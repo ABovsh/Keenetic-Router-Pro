@@ -8,8 +8,12 @@ from custom_components.keenetic_router_pro.coordinator_parts.refresh import (
     refresh_plan,
 )
 
-_EVERY_TICK = {Source.SYSTEM, Source.INTERFACES, Source.NEIGHBOURS, Source.PING_CHECK}
-_MEDIUM = {Source.INTERFACE_STATS, Source.SYSTEM_GAUGES, Source.WIFI, Source.WAN_STATUS, Source.VPN}
+# Throughput, Wi-Fi, VPN and WAN status ride the one-minute batch: no extra request.
+_EVERY_TICK = {
+    Source.SYSTEM, Source.INTERFACES, Source.NEIGHBOURS, Source.PING_CHECK,
+    Source.INTERFACE_STATS, Source.WIFI, Source.WAN_STATUS, Source.VPN,
+}
+_MEDIUM = {Source.SYSTEM_GAUGES}
 _SLOW = {Source.IPSEC, Source.MESH_MEMBERS, Source.HOSTS, Source.HOST_POLICIES}
 _VERY_SLOW = {Source.VERSION, Source.NDNS, Source.POLICIES}
 
