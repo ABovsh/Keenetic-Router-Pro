@@ -64,6 +64,48 @@ test("every line that carries traffic is in use, not only the default route", ()
   assert.equal(m.vpn[0].role, "Primary");
 });
 
+test("RX counter growth marks hours of traffic even when throughput stays at zero", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rates: [[1500, "0"]], rxBytes: [[1020, "10000000000"], [660, "12600000000"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(7) + "a".repeat(6) + "o".repeat(11));
+});
+
+test("TX counter growth also marks hours of traffic independently of RX", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rxBytes: [[360, "200000000"], [180, "200000000"]],
+    txBytes: [[360, "100000000"], [180, "200000000"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(18) + "a".repeat(3) + "o".repeat(3));
+});
+
+test("a counter in GiB uses binary units when estimating traffic", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rxBytesUnit: "GiB", rxBytes: [[360, "1"], [300, "1.0022"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(18) + "a" + "o".repeat(5));
+});
+
+test("a counter in MB uses decimal units when estimating traffic", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, txBytesUnit: "MB", txBytes: [[360, "100"], [300, "102.2"], [240, "104.5"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(19) + "a" + "o".repeat(4));
+});
+
+test("a counter with an unknown unit is ignored while the other counter still works", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rxBytesUnit: "unknown", rxBytes: [[360, "0"], [180, "300000000"]],
+    txBytes: [[120, "0"], [60, "100000000"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(22) + "a" + "o");
+});
+
+test("a byte counter reset does not mark traffic, but later growth does", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rxBytes: [[360, "2600000000"], [180, "0"], [120, "100000000"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(21) + "a" + "o".repeat(2));
+});
+
+test("lines without byte counters still use the route and throughput history", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rates: [[1500, "0"], [360, "6000"], [180, "0"]] }, { description: "Spare" }] });
+  assert.deepEqual(m.wan.map((l) => l.cells), ["a".repeat(24), "o".repeat(18) + "a".repeat(3) + "o".repeat(3), "o".repeat(24)]);
+});
+
+test("byte counter growth below the busy threshold leaves a line standing by", () => {
+  const m = view({ lines: [FIBRE, { ...LTE, rxBytes: [[360, "100000000"], [180, "101000000"]] }] });
+  assert.equal(m.wan[1].cells, "o".repeat(24));
+});
+
 test("the provider under a VPN is in use when the router names it", () => {
   const m = view({ lines: [{ ...VPN, priority: 64000 }, FIBRE, LTE], routeAttributes: { kind: "tunnel", provider_id: "GigabitEthernet1" } });
   assert.deepEqual(m.wan.map((l) => l.state), ["In use", "Ready"]);
@@ -239,6 +281,15 @@ test("only the needed entities are watched and read from history", () => {
   assert.ok(w.plain.includes("sensor.home_route") && w.plain.includes("sensor.home_line1_download"));
   assert.ok(!w.plain.includes("sensor.home_port_2") && !w.plain.includes("sensor.home_line1_upload"));
   assert.ok(watched(discover(hass, {}), { ports: true }).plain.includes("sensor.home_port_2"));
+});
+
+test("enabled byte counters are watched as plain entities", () => {
+  const hass = home({ lines: [FIBRE, { ...LTE, rxBytes: [[360, "0"]], txBytes: [[360, "0"]] }] });
+  const w = watched(discover(hass, {}), {});
+  for (const id of ["sensor.home_line2_rx_bytes", "sensor.home_line2_tx_bytes"]) {
+    assert.ok(w.plain.includes(id));
+    assert.ok(!w.detailed.includes(id));
+  }
 });
 
 test("the editor form keeps defaults and foreign options out of the configuration", () => {

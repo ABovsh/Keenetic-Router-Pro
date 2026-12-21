@@ -14,6 +14,8 @@ export const PING = { link_state: "up", ping_check_status: "fail" };
 /**
  * One router. Every line takes `past`: [minutes ago, state, attributes] rows before the live state.
  * `boots` and a line's `sessions` are start times in minutes ago, oldest first.
+ * `rxBytes` and `txBytes` are optional histories of the line's byte counters,
+ * with display units `rxBytesUnit` and `txBytesUnit` (B by default).
  */
 export function home(spec = {}, { darkMode = true } = {}) {
   const r = { key: "home", name: "Home", lines: [{}], tunnels: [], boots: [9000], routePast: [], ...spec };
@@ -52,6 +54,11 @@ export function home(spec = {}, { darkMode = true } = {}) {
     for (const way of ["download", "upload"]) {
       put(`sensor.${id}_${way}`, id, String(l[way] ?? 0), { device_class: "data_rate", unit_of_measurement: l.unit ?? "bit/s", icon: `mdi:${way}-network` },
         way === "download" ? l.rates : undefined);
+    }
+    for (const [field, direction, icon] of [["rxBytes", "rx", "download"], ["txBytes", "tx", "upload"]]) {
+      const past = l[field];
+      if (past?.length) put(`sensor.${id}_${direction}_bytes`, id, past.at(-1)[1],
+        { device_class: "data_size", unit_of_measurement: l[`${field}Unit`] ?? "B", icon: `mdi:${icon}` }, past);
     }
   });
   r.tunnels.forEach((t, i) => {

@@ -50,6 +50,8 @@ function classify(hass) {
         entry: part[1], kind: part[2], id: part[3], device, entity,
         session: having((a) => a.device_class === "timestamp")[0],
         down: having((a) => a.icon === "mdi:download-network")[0], up: having((a) => a.icon === "mdi:upload-network")[0],
+        rxBytes: having((a) => a.device_class === "data_size" && a.icon === "mdi:download")[0],
+        txBytes: having((a) => a.device_class === "data_size" && a.icon === "mdi:upload")[0],
         switches: list.map((e) => e.entity_id).filter((e) => e.startsWith("switch.")),
       });
     } else if (keyed("default_route") || keyed("router_observation")) {
@@ -75,7 +77,7 @@ export function discover(hass, config) {
 export function watched(router, config) {
   if (!router) return { detailed: [], plain: [] };
   const plain = [router.route, router.observation, router.boot, ...(shows(config, "ports") ? router.ports : []),
-    ...router.lines.flatMap((l) => [l.session, l.down])];
+    ...router.lines.flatMap((l) => [l.session, l.down, l.rxBytes, l.txBytes])];
   return { detailed: router.lines.map((l) => l.entity), plain: plain.filter(Boolean) };
 }
 
@@ -131,6 +133,7 @@ function starts(id, hass, history, now) {
 }
 
 const RATES = { "bit/s": 1, "kbit/s": 1e3, "Mbit/s": 1e6, "Gbit/s": 1e9, "B/s": 8, "kB/s": 8e3, "MB/s": 8e6, "GB/s": 8e9, "KiB/s": 8192, "MiB/s": 8388608 };
+const BYTES = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, KiB: 2 ** 10, MiB: 2 ** 20, GiB: 2 ** 30, TiB: 2 ** 40 };
 
 function rate(id, hass) {
   const state = hass.states[id];
@@ -185,10 +188,22 @@ function readLine(part, hass, config, history, now, fresh) {
   };
 }
 
-/** When the line carried traffic: it held the default route, or its recorded rate says so. */
+/** When the line carried traffic, from the default route, recorded rate or byte counters. */
 function usage(line, routes, hass, history, now) {
   const unit = RATES[hass.states[line.down]?.attributes.unit_of_measurement] ?? 1;
   const busy = line.down ? segments(line.down, hass, history, now).filter((x) => Number.parseFloat(x.s) * unit > BUSY) : [];
+  // Counters can grow while the throughput sensor is held at zero by its deadband.
+  for (const id of [line.rxBytes, line.txBytes].filter(Boolean)) {
+    const scale = BYTES[hass.states[id]?.attributes.unit_of_measurement];
+    if (!Number.isFinite(scale)) continue;
+    const rows = (history?.[id] ?? []).filter(KNOWN);
+    for (let i = 1; i < rows.length; i++) {
+      const before = rows[i - 1], after = rows[i];
+      const seconds = after.lu - before.lu;
+      const delta = (Number(after.s) - Number(before.s)) * scale;
+      if (seconds > 0 && delta * 8 / seconds > BUSY) busy.push({ from: before.lu, to: after.lu });
+    }
+  }
   return [...routes.filter((x) => x.s === line.id || x.a.provider_id === line.id), ...busy];
 }
 
