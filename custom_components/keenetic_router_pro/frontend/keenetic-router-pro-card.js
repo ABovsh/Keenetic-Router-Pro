@@ -2,7 +2,7 @@
  * Keenetic Router Pro — "Internet" card.
  *
  * One card is one router: every uplink and VPN, what is in use, what is wrong
- * now and what went wrong in the last 24 hours. Lines are found through the
+ * now and what went wrong in the last day or week. Lines are found through the
  * integration's own devices; the past comes from the Home Assistant history,
  * so the card adds nothing to the database.
  */
@@ -10,6 +10,7 @@ const DOMAIN = "keenetic_router_pro";
 const CARD = "keenetic-internet-card";
 const HOUR = 3600;
 const CELLS = 24;
+const DAYS = 7;
 // Below this a line only carries its own checks, in bit/s.
 const BUSY = 5000;
 // A session start moves by seconds between polls; a reconnect moves it further.
@@ -22,7 +23,13 @@ const VPN_TYPES = {
 };
 const vpnType = (type) => VPN_TYPES[String(type ?? "").toLowerCase()];
 
-const DEFAULTS = { vpn: true, timeline: true, problems: true, speed: false, uptime: false, address: false, errors: false, ports: false };
+// Byte counters are published in steps of this many bytes, on a poll once a minute.
+const STEP = 1e8;
+const POLL = 60;
+// The strip: how low and how high a part is, and the least traffic that reaches the top.
+const [LOW, HIGH, FULL] = [7, 24, 5e8];
+
+const DEFAULTS = { vpn: true, timeline: true, traffic: true, week: true, problems: true, expand: true, short: false, speed: false, uptime: false, address: false, errors: false, ports: false };
 const shows = (config, part) => config[part] ?? DEFAULTS[part];
 
 // ---------------------------------------------------------------- discovery
@@ -213,14 +220,60 @@ const overlap = (list, from, to) => list.reduce((sum, x) => sum + Math.max(0, Ma
 /** The first of the 24 clock hours drawn; the last one is the hour that runs now. */
 const firstHour = (now) => (Math.ceil(now / HOUR) - CELLS) * HOUR;
 
-/** One letter per clock hour: a in use, o standing by, w short problem, d down, n no data. */
-function cells(line, quiet, marks, blind, now) {
-  const first = firstHour(now);
-  return Array.from({ length: CELLS }, (_, i) => {
-    const [from, to] = [first + i * HOUR, Math.min(first + (i + 1) * HOUR, now)];
-    if (quiet || line.problem === "off" || overlap(line.seen, from, to) === 0 || overlap(blind, from, to) > HOUR / 2) return "n";
+/** The strip as [from, to]: the last 24 clock hours, or four parts of each of the last 7 days. */
+function parts(now, week) {
+  if (!week) return Array.from({ length: CELLS }, (_, i) => [firstHour(now) + i * HOUR, firstHour(now) + (i + 1) * HOUR]);
+  const at = (day, hour) => {
+    const date = new Date(now * 1000);
+    date.setDate(date.getDate() + day);
+    date.setHours(hour, 0, 0, 0);
+    return date.getTime() / 1000;
+  };
+  return Array.from({ length: DAYS * 4 }, (_, i) => [at(Math.floor(i / 4) + 1 - DAYS, (i % 4) * 6), at(Math.floor(i / 4) + 1 - DAYS, (i % 4) * 6 + 6)]);
+}
+
+/** Bytes in every part of the strip, or null for a line without byte counters. */
+function volume(line, hass, history, strip) {
+  const sums = strip.map(() => 0);
+  let counted = false;
+  const add = (bytes, from, to) => strip.forEach((part, i) => {
+    sums[i] += (bytes * overlap([{ from, to }], ...part)) / (to - from);
+  });
+  for (const id of [line.rxBytes, line.txBytes].filter(Boolean)) {
+    const scale = BYTES[hass.states[id]?.attributes.unit_of_measurement];
+    const rows = (history?.[id] ?? []).filter(KNOWN);
+    if (!Number.isFinite(scale) || !rows.length) continue;
+    counted = true;
+    for (let i = 1; i < rows.length; i++) {
+      const [before, after] = [rows[i - 1], rows[i]];
+      if (!(after.lu > before.lu)) continue;
+      const delta = (Number(after.s) - Number(before.s)) * scale;
+      const growth = delta < 0 ? Number(after.s) * scale : delta;
+      // Less than one step can go unpublished, so anything above it came in the last poll.
+      const burst = Math.max(0, growth - STEP);
+      add(growth - burst, before.lu, after.lu);
+      if (burst) add(burst, Math.max(before.lu, after.lu - POLL), after.lu);
+    }
+  }
+  return counted ? sums : null;
+}
+
+const total = (list) => list.reduce((sum, x) => sum + x, 0);
+
+function amount(bytes) {
+  if (bytes < STEP) return "under 100 MB";
+  const [value, unit] = bytes >= 1e12 ? [bytes / 1e12, "TB"] : bytes >= 1e9 ? [bytes / 1e9, "GB"] : [bytes / 1e6, "MB"];
+  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${unit}`;
+}
+
+/** One letter per part: a in use, o standing by, w short problem, d down, n no data, f still to come. */
+function cells(line, quiet, marks, blind, now, strip) {
+  return strip.map(([from, end]) => {
+    const to = Math.min(end, now);
+    if (from >= now) return "f";
+    if (quiet || line.problem === "off" || overlap(line.seen, from, to) === 0 || overlap(blind, from, to) > (end - from) / 2) return "n";
     const lost = overlap(line.outages, from, to);
-    const current = i === CELLS - 1 && line.problem;
+    const current = end >= now && line.problem;
     if (lost >= HOUR / 2 || current) return "d";
     if (lost > 0 || marks.some((m) => m >= from && m < to + 1) || overlap(blind, from, to) > 0) return "w";
     return line.vpn || overlaps(line.used, from, to) ? "a" : "o";
@@ -319,6 +372,26 @@ function recall(events, hass, now) {
   return { tone: "warn", text: `${count}${day} at ${clock(first, hass)}${longest >= 600 ? `, ${span(longest / 60)} long` : ""}. None since.` };
 }
 
+const weekday = (at) => new Date(at * 1000).toLocaleDateString("en", { weekday: "short" });
+const dated = (at, hass) => `${weekday(at)} ${clock(at, hass)}`;
+
+/** One sentence about the last days, as many as Home Assistant remembers. */
+function recallWeek(events, days, hass) {
+  const past = events.filter((e) => e.to !== null && e.kind !== "port");
+  const period = `in ${plural(days, "day")}`;
+  if (!past.length) return { tone: "ok", text: `No problems ${period}.` };
+  const longest = past.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a));
+  const length = longest.to - longest.from;
+  const count = `${plural(past.length, length < 600 ? "short problem" : "problem")} ${period}`;
+  if (past.length === 1) return { tone: "warn", text: `${count}, ${dated(past[0].from, hass)}${length < 600 ? "" : `, ${span(length / 60)} long`}.` };
+  if (length >= 600) return { tone: "warn", text: `${count}, the longest ${span(length / 60)} on ${weekday(longest.from)}.` };
+  const counts = new Map();
+  for (const e of past) counts.set(weekday(e.from), (counts.get(weekday(e.from)) ?? 0) + 1);
+  const [day, most] = [...counts].sort((a, b) => b[1] - a[1])[0];
+  if (most > 2) return { tone: "warn", text: `${count}, ${most === past.length ? "all" : `${most} of them`} on ${day}.` };
+  return { tone: "warn", text: `${count}, last ${dated(past[0].from, hass)}.` };
+}
+
 function verdict(lines, hass, extras, events, history, now, start) {
   const faults = lines.filter((l) => l.problem && l.problem !== "off" && !l.quiet && (!l.hidden || l.active));
   const wan = lines.filter((l) => !l.vpn && l.problem !== "off");
@@ -341,14 +414,63 @@ function verdict(lines, hass, extras, events, history, now, start) {
 
 // --------------------------------------------------------------------- model
 
+/** Recorded rows from `start` on; the row that was valid then becomes the first one. */
+function cut(history, start) {
+  return Object.fromEntries(Object.entries(history).map(([id, rows]) => {
+    const first = Math.max(0, rows.findLastIndex((row) => row.lu <= start));
+    return [id, rows.slice(first).map((row) => (row.lu < start ? { ...row, lu: start } : row))];
+  }));
+}
+
+/** Problems worth telling: on a line of this card, since `start`, and not simply how things are. */
+function recent(events, lines, now, start) {
+  const hidden = new Set(lines.filter((l) => l.hidden).map((l) => l.entity));
+  return events.filter((e) => !hidden.has(e.id) && (e.to ?? now) > start && !(e.line?.quiet && e.to === null));
+}
+
+/** The last 7 days: strips, problems and traffic, but never the state of now. */
+function lookBack(router, hass, config, history, now, today) {
+  const strip = parts(now, true);
+  const start = strip[0][0];
+  const routes = router.route ? segments(router.route, hass, history, now) : [];
+  const lines = today.map((l) => {
+    const line = readLine(l, hass, config, history, now, true);
+    return { ...line, problem: l.problem, used: usage(line, routes, hass, history, now), quiet: l.quiet && line.outages.at(-1)?.from <= start };
+  });
+  const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
+  const known = Math.min(now, ...lines.flatMap((l) => l.seen.map((x) => x.from)));
+  return {
+    strip, events: recent(events, lines, now, start), days: strip.filter(([, to], i) => i % 4 === 3 && to > known).length,
+    lines: new Map(lines.map((l) => [l.entity, { cells: cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip), volume: volume(l, hass, history, strip) }])),
+  };
+}
+
+/** Facts and the week of the line that was opened. */
+function details(l, row, day, back, hass) {
+  const facts = [];
+  if (row.speed) facts.push(["Now", `↓ ${megabits(row.speed[0])} ↑ ${megabits(row.speed[1])} Mbit/s`]);
+  if (row.uptime) facts.push(["Connected for", row.uptime]);
+  if (row.address) facts.push(["Address", row.address]);
+  if (row.errors) facts.push(["Errors", String(row.errors)]);
+  if (day) facts.push(["Last 24 h", amount(total(day))]);
+  const bytes = back?.lines.get(l.entity).volume;
+  if (bytes) facts.push(["Last 7 days", amount(total(bytes))]);
+  const last = back?.events.find((e) => e.id === l.entity || e.kind === "restart");
+  const days = bytes && total(bytes) >= STEP
+    ? Array.from({ length: DAYS }, (_, i) => ({ day: weekday(back.strip[i * 4][0]), bytes: total(bytes.slice(i * 4, i * 4 + 4)) })) : null;
+  return { facts, days, last: last ? `Last problem: ${last.text.toLowerCase()}, ${dated(last.from, hass)}` : "" };
+}
+
 /**
- * Everything the card says. `history` maps entities to recorded rows, `extras`
- * are the integration's own details; the card works without either of them.
+ * Everything the card says. `history` maps entities to recorded rows of the last
+ * `days`, `extras` are the integration's own details; the card works without
+ * either of them. `view` is what was tapped: `week`, the `open` line, `unfold`.
  */
-export function model(router, hass, { config = {}, extras = null, history = null, now: ms }) {
+export function model(router, hass, { config = {}, extras = null, history: recorded = null, now: ms, days = 1, view = {} }) {
   if (!router) return null;
   const now = ms / 1000;
   const start = now - CELLS * HOUR;
+  const history = recorded && days > 1 ? cut(recorded, start) : recorded;
   const observation = hass.states[router.observation]?.state;
   const fresh = !router.observation || observation === "current" || observation === undefined;
   const routes = router.route ? segments(router.route, hass, history, now) : [];
@@ -374,34 +496,50 @@ export function model(router, hass, { config = {}, extras = null, history = null
     l.quiet = Boolean(history && l.problem && l !== top && l.outages.at(-1)?.from <= start);
   }
   const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
+  const back = recorded && days > 1 && (view.week || view.open) ? lookBack(router, hass, config, recorded, now, lines) : null;
+  const switchable = Boolean(history) && shows(config, "week") && shows(config, "timeline") && !shows(config, "short");
+  const week = switchable && view.week && back !== null;
+  const strip = week ? back.strip : parts(now, false);
+  const volumes = new Map(lines.map((l) => [l, history ? volume(l, hass, history, parts(now, false)) : null]));
+  const drawn = new Map(lines.map((l) => [l, week ? back.lines.get(l.entity).volume : volumes.get(l)]));
+  const peak = Math.max(FULL, ...[...drawn.values()].flatMap((list) => list ?? []));
   const shared = lines.filter((l) => l.problem === null && more(l).shared);
-  const total = shared.reduce((sum, l) => sum + (rate(l.down, hass) ?? 0), 0);
+  const flow = shared.reduce((sum, l) => sum + (rate(l.down, hass) ?? 0), 0);
   const rows = lines.map((l) => {
     const x = more(l);
     const ok = l.problem === null;
     const word = l.vpn ? (l.active ? "In use" : "Connected") : l.active ? "In use" : "Ready";
-    const part = total > BUSY ? ` ${Math.round(((rate(l.down, hass) ?? 0) / total) * 100)}%` : "";
+    const part = flow > BUSY ? ` ${Math.round(((rate(l.down, hass) ?? 0) / flow) * 100)}%` : "";
     const session = Date.parse(hass.states[l.session]?.state) / 1000;
-    return {
-      id: l.entity, name: l.name, icon: l.icon, vpn: l.vpn, type: l.type, role: l.role ?? "", route: ok && l.route, hidden: l.hidden,
+    const bytes = shows(config, "traffic") && l.problem !== "off" ? drawn.get(l) : null;
+    const letters = !history ? "" : week ? back.lines.get(l.entity).cells : cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip);
+    const row = {
+      id: l.entity, own: true, name: l.name, icon: l.icon, vpn: l.vpn, type: l.type, role: l.role ?? "", route: ok && l.route, hidden: l.hidden,
       state: ok ? word : l.problem === "off" ? "Off" : l.problem ? TROUBLE[l.problem].state : "Unknown",
       tone: ok ? (l.vpn || l.active ? "live" : "calm") : l.problem === "off" || l.quiet ? "off" : l.problem ? "bad" : "dim",
       chain: l.problem && !l.quiet ? CHAINS[l.problem] : undefined, share: ok && x.shared ? `Balanced${part}` : "",
       devices: !ok || !(x.devices > 0 || l.carries) ? "" : [x.devices > 0 && plural(x.devices, "device"), l.carries && "VPN"].filter(Boolean).join(" + "),
       via: l.below ? `via ${l.below.role}` : "",
-      cells: history ? cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now) : "",
+      cells: letters, traffic: bytes && total(bytes) >= STEP ? `${amount(total(bytes))} in ${week ? "7 days" : "24 h"}` : "",
+      bars: bytes ? bytes.map((x, i) => ("aw".includes(letters[i]) ? Math.max(LOW, Math.round(HIGH * Math.sqrt(x / peak))) : LOW)) : null,
       speed: ok && l.down ? [rate(l.down, hass), rate(l.up, hass)] : null, uptime: ok && session ? span((now - session) / 60) : "",
-      address: ok ? l.address ?? "" : "", errors: x.errors ?? null,
+      address: ok ? l.address ?? "" : "", errors: x.errors ?? null, more: null,
     };
+    if (shows(config, "expand") && view.open === l.entity) row.more = details(l, row, volumes.get(l), back, hass);
+    return row;
   });
   for (const t of extras?.tunnels ?? []) {
     const state = { true: "Connected", false: "No answer", null: "Off" }[t.up ?? null];
     rows.push({ id: t.entity_id ?? router.route ?? router.observation, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false, state,
-      tone: { true: "live", false: "bad", null: "off" }[t.up ?? null], share: "", devices: "", via: "", cells: "", speed: null, uptime: "", address: "", errors: null });
+      tone: { true: "live", false: "bad", null: "off" }[t.up ?? null], share: "", devices: "", via: "", cells: "", bars: null, traffic: "", speed: null, uptime: "", address: "", errors: null, more: null });
   }
-  const hidden = new Set(lines.filter((l) => l.hidden).map((l) => l.entity));
-  const recent = events.filter((e) => !hidden.has(e.id) && (e.to ?? now) > start && !(e.line?.quiet && e.to === null));
-  const result = verdict(lines, hass, extras, recent, history, now, start);
+  const told = recent(events, lines, now, start);
+  const result = verdict(lines, hass, extras, told, history, now, start);
+  // The week tells the past; what is wrong now stays the same in both views.
+  if (week && result.status === "Online") {
+    const past = recallWeek(back.events, back.days, hass);
+    Object.assign(result, { say: past.text, level: past.tone });
+  }
   if (!fresh) {
     const since = blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
     Object.assign(result, { status: "No data", tone: "dim", level: "warn",
@@ -412,9 +550,11 @@ export function model(router, hass, { config = {}, extras = null, history = null
   return {
     name: config.name || extras?.site || router.name, id: router.route ?? router.observation, ...result,
     wan: shown.filter((l) => !l.vpn), vpn: shows(config, "vpn") ? shown.filter((l) => l.vpn) : [],
-    events: recent.map((e) => ({ id: e.id, text: e.text, name: e.name, time: clock(Math.max(e.from, start), hass), now: e.to === null,
+    week, switchable, asked: Boolean(view.week), unfold: Boolean(view.unfold),
+    events: (week ? back.events : told).map((e) => ({ id: e.id, text: e.text, name: e.name, now: e.to === null,
+      time: week ? dated(Math.max(e.from, strip[0][0]), hass) : clock(Math.max(e.from, start), hass),
       length: e.to === null ? "Now" : e.to - e.from >= 30 ? span((e.to - e.from) / 60) : "" })),
-    axis: [0, 6, 12, 18].map((i) => clock(firstHour(now) + i * HOUR, hass)),
+    axis: week ? Array.from({ length: DAYS }, (_, i) => weekday(strip[i * 4][0])) : [0, 6, 12, 18].map((i) => clock(strip[i][0], hass)),
   };
 }
 
@@ -438,43 +578,92 @@ const megabits = (value) => {
 const chainMarkup = (chain) => `<div class="chain">${["Port", "Address", "Internet"].map((name, i) => `${
   i ? `<u class="${{ ok: "ok", no: "cut" }[chain[i]] ?? ""}"></u>` : ""}<span class="${chain[i]}"><i></i>${name}</span>`).join("")}</div>`;
 
-function cellsMarkup(text) {
-  const bad = [...text].filter((c) => c === "w" || c === "d").length;
-  const label = /^n+$/.test(text) ? "no data" : bad ? `problems in ${plural(bad, "hour")}` : "no problems";
-  return `<div class="cells" role="img" aria-label="Last 24 hours: ${label}">${[...text].map((c) => `<i class="${c}"></i>`).join("")}</div>`;
+function cellsMarkup({ cells: text, bars }, week) {
+  const bad = (part) => /[wd]/.test(part);
+  const groups = week ? text.match(/.{4}/g) : [...text];
+  const count = groups.filter(bad).length;
+  const label = /^[nf]+$/.test(text) ? "no data" : count ? `problems ${week ? "on" : "in"} ${plural(count, week ? "day" : "hour")}` : "no problems";
+  const bits = [...text].map((c, i) => `<i class="${c}"${bars && bars[i] !== LOW ? ` style="height:${bars[i]}px"` : ""}></i>`);
+  const drawn = week ? groups.map((_, i) => `<span>${bits.slice(i * 4, i * 4 + 4).join("")}</span>`) : bits;
+  return `<div class="cells${week ? " week" : ""}" role="img" aria-label="Last ${week ? "7 days" : "24 hours"}: ${label}">${drawn.join("")}</div>`;
 }
 
-function rowMarkup(l, config) {
-  // Long names wrap between words; a phone number stays in one piece.
-  const name = l.name.split(" ").map((word) => `<span>${esc(word)}</span>`).join(" ");
-  const first = [l.type, l.role, l.share, !l.vpn && l.devices].filter(Boolean);
-  const second = [l.vpn && l.devices, l.via].filter(Boolean);
-  const details = [shows(config, "speed") && l.speed && `↓ ${megabits(l.speed[0])} ↑ ${megabits(l.speed[1])} Mbit/s`,
+const CHEVRON = '<svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+
+function moreMarkup(l) {
+  const { facts, days, last } = l.more;
+  const most = days ? Math.max(...days.map((d) => d.bytes)) : 0;
+  return `<div class="more">${facts.map(([name, value]) => `<div class="fact"><span>${name}</span><span>${esc(value)}</span></div>`).join("")}${
+    days ? `<div class="days">${days.map((d) => `<div><small>${d.bytes === most ? amount(d.bytes) : ""}</small><i style="height:${Math.max(3, Math.round((44 * d.bytes) / most))}px"></i><span>${d.day}</span></div>`).join("")}</div>` : ""}${
+    last ? `<div class="last">${esc(last)}</div>` : ""}<button type="button" class="link" data-id="${esc(l.id)}">Open in Home Assistant</button></div>`;
+}
+
+/** Tapping a line opens it in place, or its entity where there is nothing more to show. */
+const target = (l, config) => (shows(config, "expand") && l.own ? `data-open="${esc(l.id)}" aria-expanded="${Boolean(l.more)}"` : `data-id="${esc(l.id)}"`);
+
+// Long names wrap between words; a phone number stays in one piece.
+const words = (text) => text.split(" ").map((word) => `<span class="word">${esc(word)}</span>`).join(" ");
+
+function rowMarkup(l, config, week) {
+  const traffic = l.more ? "" : l.traffic;
+  // Use and traffic take a second row where the first is full: under a VPN and beside the route.
+  const below = l.vpn ? Boolean(l.devices || l.via) : Boolean(l.route && (traffic || l.share));
+  const use = [l.devices, l.via, traffic].filter(Boolean);
+  const first = [l.type, l.role, l.share, ...(below ? [] : use)].filter(Boolean);
+  const second = below ? use : [];
+  const facts = l.more ? [] : [shows(config, "speed") && l.speed && `↓ ${megabits(l.speed[0])} ↑ ${megabits(l.speed[1])} Mbit/s`,
     shows(config, "uptime") && l.uptime && `Up ${l.uptime}`, shows(config, "address") && l.address,
     shows(config, "errors") && l.errors !== null && plural(l.errors, "error")].filter(Boolean);
   const sub = (list, tag = "") => (list.length || tag ? `<div class="sub"><span>${list.map((t, i) => (i || tag === null ? esc(t) : `<b>${esc(t)}</b>`)).join(" · ")}</span>${tag ?? ""}</div>` : "");
-  return `<button type="button" class="line ${l.tone}" data-id="${esc(l.id)}"><div class="tile">${ICONS[l.icon]}</div><div class="body"><div class="top"><div>${name}</div><em>${l.state}</em></div>${
+  return `<div class="line ${l.tone}"><button type="button" class="row" ${target(l, config)}><div class="tile">${ICONS[l.icon]}</div><div class="body"><div class="top"><div>${words(l.name)}</div><em>${l.state}</em></div>${
     sub(first, l.route ? "<mark>Default route</mark>" : "")}${sub(second, second.length ? null : "")}${l.chain ? chainMarkup(l.chain) : ""}${
-    details.length ? `<div class="det">${details.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}${
-    shows(config, "timeline") && l.cells ? cellsMarkup(l.cells) : ""}</div></button>`;
+    facts.length ? `<div class="det">${facts.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}${
+    shows(config, "timeline") && l.cells ? cellsMarkup(l, week) : ""}</div></button>${l.more ? moreMarkup(l) : ""}</div>`;
 }
 
-function logMarkup(events) {
+const chipMarkup = (l, config) => `<div class="line chip ${l.tone}"><button type="button" class="row" ${target(l, config)}>${ICONS[l.icon]}<div>${words(l.name)}</div><em>${
+  esc((l.tone === "live" && l.devices) || l.state)}</em></button></div>`;
+
+/** Lines switched off on purpose take one row until it is tapped. */
+function foldMarkup(off, open, draw) {
+  if (!off.length) return "";
+  const what = plural(off.length, off[0].vpn ? "VPN" : "line");
+  const title = open ? `Hide ${what}` : `${what} ${off.length === 1 ? "is" : "are"} off: ${off.map((l) => l.name).join(", ")}`;
+  const row = `<button type="button" class="fold" data-fold="1" aria-expanded="${open}"><div>${words(title)}</div>${CHEVRON}</button>`;
+  return open ? off.map(draw).join("") + row : row;
+}
+
+function logMarkup(events, week) {
   if (!events.length) return "";
   const rest = events.length - EVENTS_SHOWN;
-  return `<div class="log"><div class="cap">Last problems</div>${events.slice(0, EVENTS_SHOWN).map((e) => `<button type="button" class="event${e.now ? " now" : ""}" data-id="${esc(e.id)}"><time>${
+  return `<div class="log${week ? " week" : ""}"><div class="cap">${week ? "Problems in 7 days" : "Last problems"}</div>${events.slice(0, EVENTS_SHOWN).map((e) => `<button type="button" class="event${e.now ? " now" : ""}" data-id="${esc(e.id)}"><time>${
     esc(e.time)}</time><span>${esc(e.text)}${e.name ? `<small>${esc(e.name)}</small>` : ""}</span><em>${e.length}</em></button>`).join("")}${
     rest > 0 ? `<div class="cap">and ${rest} more</div>` : ""}</div>`;
 }
 
+const axisMarkup = (m) => `<div class="axis${m.week ? " week" : ""}">${m.axis.map((t) => `<span>${esc(t)}</span>`).join("")}${m.week ? "" : "<span>Now</span>"}</div>`;
+
+const switchMarkup = (m) => (m.switchable ? `<div class="switch" role="group" aria-label="Period">${[[1, "24 h"], [DAYS, "7 days"]].map(([days, text]) => `<button type="button" data-days="${
+  days}" aria-pressed="${m.asked === days > 1}">${text}</button>`).join("")}</div>` : "");
+
 export function markup(m, config) {
   if (!m) return '<div class="empty">No Keenetic router found. Add one in the Keenetic Router Pro integration, or choose another one in the card settings.</div>';
-  const group = (title, list) => (list.length ? `<div class="group">${title}</div>${list.map((l) => rowMarkup(l, config)).join("")}` : "");
-  const timeline = shows(config, "timeline") && [...m.wan, ...m.vpn].some((l) => l.cells);
-  return `<button type="button" class="head" data-id="${esc(m.id)}"><b>${esc(m.name)}</b><strong class="${m.tone}">${m.status}</strong></button>${
-    m.say ? `<div class="say ${m.level}">${esc(m.say)}</div>` : ""}${group("Internet", m.wan)}${group("VPN", m.vpn)}${
-    timeline ? `<div class="axis">${m.axis.map((t) => `<span>${esc(t)}</span>`).join("")}<span>Now</span></div>` : ""}${
-    shows(config, "problems") ? logMarkup(m.events) : ""}`;
+  const head = `<button type="button" class="head" data-id="${esc(m.id)}"><b>${esc(m.name)}</b><strong class="${m.tone}">${m.status}</strong></button>${
+    m.say ? `<div class="say ${m.level}">${esc(m.say)}</div>` : ""}`;
+  const draw = (l) => rowMarkup(l, config, m.week);
+  const folds = shows(config, "expand") || shows(config, "short");
+  const off = (list) => (folds ? list.filter((l) => l.state === "Off") : []);
+  const on = (list) => (folds ? list.filter((l) => l.state !== "Off") : list);
+  const strips = (list) => shows(config, "timeline") && list.some((l) => l.cells);
+  if (shows(config, "short")) {
+    const all = [...m.wan, ...m.vpn];
+    const full = on(all).filter((l) => l.tone === "bad" || l.more);
+    return `${head}<div class="short">${full.map(draw).join("")}${strips(full) ? axisMarkup(m) : ""}${
+      on(all).filter((l) => !full.includes(l)).map((l) => chipMarkup(l, config)).join("")}${[m.wan, m.vpn].map((list) => foldMarkup(off(list), m.unfold, draw)).join("")}</div>`;
+  }
+  const group = (title, list, tool = "") => (list.length ? `<div class="group"><span>${title}</span>${tool}</div>${on(list).map(draw).join("")}${foldMarkup(off(list), m.unfold, draw)}` : "");
+  return `${head}${group("Internet", m.wan, switchMarkup(m))}${group("VPN", m.vpn, m.wan.length ? "" : switchMarkup(m))}${
+    strips([...on(m.wan), ...on(m.vpn)]) ? axisMarkup(m) : ""}${shows(config, "problems") ? logMarkup(m.events, m.week) : ""}`;
 }
 
 const STYLES = `
@@ -495,14 +684,27 @@ strong.ok{color:var(--accent)}strong.warn{color:var(--warn)}strong.bad{color:var
 .say{margin-top:4px;overflow-wrap:anywhere}.say.ok{color:var(--sub)}
 .group{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub);margin:14px 0 2px}
 .group:after{content:"";flex:1;height:1px;background:var(--line)}
-.line{display:flex;gap:12px;padding:7px 0}
+.switch{order:1;display:flex;border:1px solid var(--calm);border-radius:14px;overflow:hidden}
+.switch button{width:auto;padding:5px 12px;border-radius:0;white-space:nowrap}.switch button:focus-visible{outline-offset:-2px;border-radius:14px}
+.switch [aria-pressed=true]{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);font-weight:500}
+.line{padding:7px 0}.row{display:flex;gap:12px}
+.short{margin-top:8px}.short .axis{margin-bottom:8px}
+.chip{padding:0}.chip .row{align-items:center;padding:5px 0}.chip .icon{flex:none;width:36px;color:var(--sub)}.chip.live .icon{color:var(--accent)}
+.chip .row div{flex:1;min-width:0}.chip em{font-size:14px;color:var(--sub);white-space:nowrap}
+.fold{display:flex;align-items:center;gap:8px;padding:8px 0 8px 48px;font-size:14px;color:var(--sub)}.fold div{flex:1;min-width:0}
+.chevron{flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}[aria-expanded=true] .chevron{transform:rotate(180deg)}
+.more{margin:9px 0 3px 48px;padding-top:8px;border-top:1px solid var(--line);font-size:14px}
+.fact{display:flex;justify-content:space-between;gap:12px;padding:1px 0;font-variant-numeric:tabular-nums}.fact span:first-child,.last{color:var(--sub)}.fact span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0}
+.days{display:flex;gap:6px;margin:10px 0 8px}.days div{flex:1;min-width:0;height:80px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;font-size:12px;color:var(--sub)}
+.days i{width:100%;margin:2px 0 3px;border-radius:3px 3px 1px 1px;background:var(--accent)}.days small{font-size:12px;color:var(--ink);white-space:nowrap}
+.link{width:auto;padding:6px 0;color:var(--accent);font-weight:500}
 .tile{flex:none;width:36px;height:36px;margin-top:1px;border-radius:50%;display:grid;place-items:center;background:var(--line);color:var(--sub)}
 .live .tile{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
 .line.bad .tile{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
 .off .tile,.dim .tile{background:none;box-shadow:inset 0 0 0 1px var(--calm)}
 .body{flex:1;min-width:0;align-self:center}
 .top{display:flex;align-items:baseline;gap:8px}
-.top div{flex:1;min-width:0}.top span{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:top}
+.top div{flex:1;min-width:0}.word{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:top}
 .top em{font-size:14px;color:var(--sub);white-space:nowrap}
 .live .top em{color:var(--accent);font-weight:500}.line.bad .top em{color:var(--bad);font-weight:500}
 .off .top div,.dim .top div{color:var(--sub)}
@@ -510,10 +712,11 @@ strong.ok{color:var(--accent)}strong.warn{color:var(--warn)}strong.bad{color:var
 .sub b{color:var(--ink);font-weight:400}
 mark{background:none;border:1px solid;color:var(--accent);border-radius:9px;padding:0 5px;font-size:12px;line-height:16px;white-space:nowrap}
 .det{display:grid;grid-template-columns:1fr auto;gap:0 12px;font-size:13px;margin-top:2px;font-variant-numeric:tabular-nums}
-.cells{display:flex;gap:2px;margin-top:6px}
+.cells{display:flex;align-items:flex-end;gap:2px;margin-top:6px}.cells.week{gap:6px}.cells.week span{flex:1;display:flex;align-items:flex-end;gap:1.5px}
 .cells i{flex:1;height:7px;border-radius:2px;background:var(--calm)}
-.cells .a{background:var(--accent)}.cells .w{background:var(--warn)}.cells .d{background:var(--bad)}.cells .n{background:none;box-shadow:inset 0 0 0 1px var(--calm)}
+.cells .a{background:var(--accent)}.cells .w{background:var(--warn)}.cells .d{background:var(--bad)}.cells .n{background:none;box-shadow:inset 0 0 0 1px var(--calm)}.cells .f{background:none}
 .axis{display:flex;justify-content:space-between;margin-left:48px;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+.axis.week span{flex:1;text-align:center}
 .chain{display:flex;align-items:center;margin:7px 0 3px;font-size:13px;color:var(--sub)}
 .chain span{display:flex;align-items:center;gap:5px}
 .chain i{width:10px;height:10px;border-radius:50%;border:2px solid var(--calm)}
@@ -525,6 +728,7 @@ mark{background:none;border:1px solid;color:var(--accent);border-radius:9px;padd
 .cap{font-size:13px;color:var(--sub);margin-bottom:2px}
 .event{display:flex;gap:12px;padding:4px 0}
 .event time{flex:none;min-width:36px;color:var(--sub);font-variant-numeric:tabular-nums}
+.week .event time{min-width:72px}
 .event span{flex:1;min-width:0;overflow-wrap:anywhere}.event small{display:block;font-size:13px;color:var(--sub)}
 .event em{white-space:nowrap;color:var(--sub)}.event.now em{color:var(--bad);font-weight:500}
 .empty{color:var(--sub)}
@@ -557,6 +761,7 @@ class KeeneticInternetCard extends Base {
     if (config.names !== undefined && (typeof config.names !== "object" || config.names === null)) throw new Error('"names" must map entities to names');
     this._config = config;
     this._entities = null;
+    this._view = {};
     this._update();
   }
 
@@ -591,29 +796,37 @@ class KeeneticInternetCard extends Base {
     else this._details().then(() => this._update(true));
   }
 
-  /** Read the last day and the integration's own details. */
+  /** A week is read only while something on the card shows it. */
+  get _wanted() {
+    return this._view?.week || this._view?.open ? DAYS : 1;
+  }
+
+  /** Read the last day, or week, and the integration's own details. */
   async _load() {
     if (!this._hass || !this._router || this._loading) return;
     this._loading = true;
+    const days = this._wanted;
     const { detailed, plain } = watched(this._router, this._config);
     const router = this._router.id;
     const end = Date.now();
     const ask = (ids, attributes) => (ids.length ? this._hass.callWS({
-      type: "history/history_during_period", entity_ids: ids, start_time: new Date(end - CELLS * HOUR * 1000).toISOString(), end_time: new Date(end).toISOString(),
+      type: "history/history_during_period", entity_ids: ids, start_time: new Date(days > 1 ? parts(end / 1000, true)[0][0] * 1000 : end - CELLS * HOUR * 1000).toISOString(), end_time: new Date(end).toISOString(),
       minimal_response: !attributes, no_attributes: !attributes, significant_changes_only: false,
     }) : {});
     try {
       const [a, b] = await Promise.all([ask(detailed, true), ask([...plain], false), this._details()]);
-      if (this._router?.id === router) this._history = { ...a, ...b };
+      if (this._router?.id === router) [this._history, this._days] = [{ ...a, ...b }, days];
     } catch {
-      // No recorder, no past: the card still shows the present.
-      this._history = null;
+      // No recorder, no past: the card still shows the present. A week that
+      // could not be read leaves the day that is already here.
+      if (days === 1) this._history = null;
+      else if (this._router?.id === router) this._view.week = false;
     } finally {
       this._loaded = Date.now();
       this._loading = false;
     }
-    // Another router was chosen meanwhile: nothing has been read for it yet.
-    if (this._router && this._router.id !== router) this._load();
+    // Meanwhile another router was chosen, or a tap asked for the whole week.
+    if (this._router && (this._router.id !== router || this._wanted > days)) this._load();
     this._update(true);
   }
 
@@ -635,9 +848,21 @@ class KeeneticInternetCard extends Base {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${STYLES}</style><ha-card></ha-card>`;
     this._card = this.shadowRoot.querySelector("ha-card");
     this.shadowRoot.addEventListener("click", (event) => {
-      const entityId = event.target.closest("[data-id]")?.dataset.id;
-      if (entityId) this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+      const button = event.target.closest("button");
+      if (button) this._tap(button.dataset);
     });
+  }
+
+  _tap({ id: entityId, open, days, fold }) {
+    if (entityId) {
+      this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+      return;
+    }
+    if (open) this._view.open = this._view.open === open ? null : open;
+    if (days) this._view.week = Number(days) > 1;
+    if (fold) this._view.unfold = !this._view.unfold;
+    if (this._wanted > (this._days ?? 1)) this._load();
+    this._update(true);
   }
 
   _update(force = false) {
@@ -651,6 +876,7 @@ class KeeneticInternetCard extends Base {
       [this._entities, this._devices] = [hass.entities, hass.devices];
       if (this._router && this._router.id !== before) {
         this._history = this._extras = null;
+        [this._days, this._view] = [1, {}];
         this._load();
       }
       force = true;
@@ -669,19 +895,22 @@ class KeeneticInternetCard extends Base {
   _render() {
     this._prepare();
     this._card.classList.toggle("dark", this._dark ?? matchMedia("(prefers-color-scheme:dark)").matches);
-    const html = markup(model(this._router, this._hass, { config: this._config, extras: this._extras, history: this._history, now: Date.now() }), this._config);
+    const html = markup(model(this._router, this._hass, { config: this._config, extras: this._extras, history: this._history, days: this._days, view: this._view, now: Date.now() }), this._config);
     if (html === this._html) return;
     this._html = html;
-    const focused = this.shadowRoot.activeElement?.dataset.id;
+    const key = (button) => JSON.stringify({ ...button.dataset });
+    const active = this.shadowRoot.activeElement;
+    const focused = active && key(active);
     this._card.innerHTML = html;
-    if (focused) [...this._card.querySelectorAll("button")].find((b) => b.dataset.id === focused)?.focus({ preventScroll: true });
+    if (focused) [...this._card.querySelectorAll("button")].find((b) => key(b) === focused)?.focus({ preventScroll: true });
   }
 }
 
 // -------------------------------------------------------------------- editor
 
 const PARTS = {
-  vpn: "VPN and tunnels", timeline: "Timeline of the last 24 hours", problems: "Last problems", speed: "Speed of each line", uptime: "Uptime of each line",
+  vpn: "VPN and tunnels", timeline: "Timeline", traffic: "Traffic as bar height", week: "Switch to the last 7 days", problems: "Last problems",
+  expand: "Open a line in place when tapped", short: "Short card, only problems open", speed: "Speed of each line", uptime: "Uptime of each line",
   address: "IP address of each line", errors: "Errors of each line", ports: "Ethernet ports in the last problems",
 };
 

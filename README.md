@@ -93,9 +93,15 @@ Your tracked clients and entities stay as they are. If **Use SSL** is off, first
 The included **Keenetic Internet** card shows which internet lines are in use, which are ready as backups and when problems occurred.
 Edit a dashboard, choose **Add card → Keenetic Internet** and select your router. Turn its parts on or off in the card editor.
 
-<p align="center"><img src="docs/images/internet-card.png" width="900" alt="The same Keenetic Internet card in three sizes: compact, standard and with everything on"></p>
+<p align="center"><img src="docs/images/internet-card.png" width="900" alt="The Keenetic Internet card: short, the last 24 hours, the last 7 days and an opened line"></p>
 
-The timeline has one cell per hour: **teal** in use, **gray** standby, **amber** a brief outage or reconnect, **red** down for 30 minutes or more.
+The timeline has one bar per hour: **teal** in use, **gray** standby, **amber** a brief outage or reconnect, **red** down for 30 minutes or more. A taller bar means more traffic.
+
+- **24 h / 7 days** switches the timeline and the list of problems. In the week view, one bar is six hours.
+- **Tap a line** to open its speed, connection time, address and traffic for each day. Lines you switched off fold into one row.
+- **Short card, only problems open** lists just the names while everything works. It is off by default.
+
+The card reads the Home Assistant history, so the week goes back only as far as your recorder keeps data. Traffic needs the line's **RX Bytes** and **TX Bytes** sensors and is approximate on quiet lines.
 
 ## Automations
 

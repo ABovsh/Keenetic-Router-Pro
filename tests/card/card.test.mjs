@@ -269,7 +269,7 @@ test("speed, uptime, address and errors are optional", () => {
 test("markup escapes names, opens entities and describes itself to screen readers", () => {
   const html = markup(view({ lines: [{ ...FIBRE, description: "<b>Fibre</b>" }] }), {});
   assert.ok(html.includes("&#60;b&#62;Fibre") && !html.includes("<b>Fibre"));
-  assert.ok(html.includes('data-id="binary_sensor.home_line1"'));
+  assert.ok(html.includes('data-open="binary_sensor.home_line1" aria-expanded="false"'));
   assert.ok(html.includes('aria-label="Last 24 hours: no problems"'));
   assert.match(markup(null, {}), /No Keenetic router found/);
 });
@@ -364,39 +364,44 @@ test("a VPN row opens something even when the default route sensor is disabled",
   assert.equal(m.vpn[0].id, "sensor.home_observation");
 });
 
-test("changing the router while its data loads never shows or keeps the other router's data", async () => {
-  const defined = {};
-  const node = () => ({ classList: { toggle() {} }, querySelectorAll: () => [], innerHTML: "" });
-  globalThis.HTMLElement = class {
-    isConnected = true;
-    attachShadow() {
-      const card = node();
-      this.shadowRoot = { set innerHTML(_) {}, querySelector: () => card, addEventListener() {}, activeElement: null };
-      return this.shadowRoot;
-    }
-  };
-  globalThis.customElements = { get: (name) => defined[name], define: (name, type) => { defined[name] = type; } };
-  try {
-    await import("../../custom_components/keenetic_router_pro/frontend/keenetic-router-pro-card.js?element");
-  } finally {
-    delete globalThis.HTMLElement;
-    delete globalThis.customElements;
+const defined = {};
+const node = () => ({ classList: { toggle() {} }, querySelectorAll: () => [], innerHTML: "" });
+globalThis.HTMLElement = class {
+  isConnected = true;
+  attachShadow() {
+    this.box = node();
+    this.shadowRoot = { set innerHTML(_) {}, querySelector: () => this.box, addEventListener() {}, activeElement: null };
+    return this.shadowRoot;
   }
-  const [a, b] = [home({ key: "flat", name: "Flat" }), home({ key: "home", name: "Home" })];
+};
+globalThis.customElements = { get: (name) => defined[name], define: (name, type) => { defined[name] = type; } };
+await import("../../custom_components/keenetic_router_pro/frontend/keenetic-router-pro-card.js?element");
+delete globalThis.HTMLElement;
+delete globalThis.customElements;
+
+/** The real element with a Home Assistant that answers when told to. */
+function element(hass, config) {
   const waiting = [];
-  const hass = { ...a, entities: { ...a.entities, ...b.entities }, devices: { ...a.devices, ...b.devices }, states: { ...a.states, ...b.states },
-    callWS: (message) => new Promise((resolve) => { waiting.push([message, resolve]); }) };
-  const settle = () => new Promise((resolve) => { setTimeout(resolve); });
-  const answer = async () => {
-    for (const [message, resolve] of waiting.splice(0)) {
-      resolve(message.entry_id ? { owner: message.entry_id, lines: {}, tunnels: [] }
-        : Object.fromEntries(message.entity_ids.map((id) => [id, []])));
-    }
-    await settle();
-  };
   const card = new defined["keenetic-internet-card"]();
-  card.setConfig({ router: "flat" });
-  card.hass = hass;
+  card.setConfig(config);
+  card.hass = { ...hass, callWS: (message) => new Promise((resolve, reject) => { waiting.push([message, resolve, reject]); }) };
+  const answer = async (fail = false) => {
+    const asked = waiting.splice(0);
+    for (const [message, resolve, reject] of asked) {
+      if (fail && message.entity_ids) reject(new Error("recorder"));
+      else resolve(message.entry_id ? { owner: message.entry_id, lines: {}, tunnels: [] } : Object.fromEntries(message.entity_ids.map((id) => [id, hass.history[id] ?? []])));
+    }
+    await new Promise((resolve) => { setTimeout(resolve); });
+    return asked.map(([message]) => message).filter((message) => message.start_time);
+  };
+  return { card, answer };
+}
+const reach = (message) => (Date.parse(message.end_time) - Date.parse(message.start_time)) / 86400000;
+
+test("changing the router while its data loads never shows or keeps the other router's data", async () => {
+  const [a, b] = [home({ key: "flat", name: "Flat" }), home({ key: "home", name: "Home" })];
+  const both = Object.fromEntries(["entities", "devices", "states", "history"].map((k) => [k, { ...a[k], ...b[k] }]));
+  const { card, answer } = element({ ...a, ...both }, { router: "flat" });
   card.setConfig({ router: "home" });
   await answer();
   assert.notEqual(card._extras?.owner, "ENTRYFLAT");
@@ -404,4 +409,165 @@ test("changing the router while its data loads never shows or keeps the other ro
   assert.equal(card._extras?.owner, "ENTRYHOME");
   assert.ok(Object.keys(card._history ?? {}).includes("sensor.home_route"));
   assert.ok(!Object.keys(card._history).some((id) => id.includes("flat")));
+});
+
+test("a week of history is read only after a tap asks for it", async () => {
+  const { card, answer } = element(home({ lines: [FIBRE] }), { router: "home" });
+  assert.ok((await answer()).every((m) => reach(m) === 1));
+  card._tap({ days: "7" });
+  const asked = await answer();
+  assert.ok(asked.length && asked.every((m) => reach(m) > 6 && reach(m) <= 7.1));
+  assert.equal(card._days, 7);
+  assert.match(card.box.innerHTML, /cells week/);
+  card._tap({ days: "1" });
+  assert.deepEqual(await answer(), []);
+  assert.doesNotMatch(card.box.innerHTML, /cells week/);
+  card._tap({ open: "binary_sensor.home_line1" });
+  assert.match(card.box.innerHTML, /Open in Home Assistant/);
+  card._tap({ open: "binary_sensor.home_line1" });
+  assert.doesNotMatch(card.box.innerHTML, /Open in Home Assistant/);
+});
+
+test("a tap during the first load still brings the week, a failed week keeps the day", async () => {
+  const { card, answer } = element(home({ lines: [FIBRE] }), { router: "home" });
+  card._tap({ days: "7" });
+  await answer();
+  assert.equal(card._days, 1);
+  await answer(true);
+  assert.ok(card._history);
+  assert.equal(card._view.week, false);
+  assert.deepEqual(await answer(), []);
+  assert.match(card.box.innerHTML, /data-days="1" aria-pressed="true"/);
+});
+
+// ------------------------------------------------- week, traffic, open, short
+const LOCAL = new Date(2026, 11, 19, 18, 0, 0).getTime();
+const minutesAgo = (d, h, m = 0) => (LOCAL - new Date(2026, 11, d, h, m).getTime()) / 60000;
+/** The same view with `now` at 18:00 local time on a Saturday and a week of history. */
+const week = (spec, { config = {}, extras = null, view: chosen = { week: true }, days = 7 } = {}) => {
+  const hass = home(spec, { now: LOCAL });
+  return model(discover(hass, config), hass, { config, extras, history: hass.history, now: LOCAL, days, view: chosen });
+};
+const GB = 1e9;
+
+test("the week has four parts a day, today is last and its future is empty", () => {
+  const m = week({ routePast: [[20000, "GigabitEthernet1"]], lines: [{ ...FIBRE, past: [[20000, "on"], [minutesAgo(16, 19, 58), "off", PING], [minutesAgo(16, 20), "on"]] }] });
+  assert.equal(m.wan[0].cells, "a".repeat(12) + "aaaw" + "a".repeat(8) + "aaaf");
+  assert.deepEqual(m.axis, ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+  assert.equal(m.say, "1 short problem in 7 days, Wed 19:58.");
+  assert.deepEqual(m.events.map((e) => [e.time, e.text, e.length]), [["Wed 19:58", "No internet", "2 min"]]);
+  assert.equal(m.status, "Online");
+});
+
+test("the sentence about the week names the worst day or the last problem", () => {
+  const blips = (list) => [[20000, "on"], ...list.flatMap(([d, h]) => [[minutesAgo(d, h), "off", PING], [minutesAgo(d, h, 2), "on"]])];
+  const say = (list) => week({ lines: [{ ...FIBRE, past: blips(list) }] }).say;
+  assert.equal(say([]), "No problems in 7 days.");
+  assert.equal(say([[14, 9], [16, 9], [16, 11], [16, 13]]), "4 short problems in 7 days, 3 of them on Wed.");
+  assert.equal(say([[14, 9], [16, 9]]), "2 short problems in 7 days, last Wed 09:00.");
+  const long = [[20000, "on"], [minutesAgo(14, 9), "off", PING], [minutesAgo(14, 11), "on"]];
+  assert.equal(week({ lines: [{ ...FIBRE, past: long }] }).say, "1 problem in 7 days, Mon 09:00, 2 h long.");
+});
+
+test("a week promises no more days than Home Assistant remembers", () => {
+  const rows = [[minutesAgo(17, 6), "on"]];
+  const m = week({ lines: [{ ...FIBRE, past: rows }] });
+  assert.equal(m.wan[0].cells.slice(0, 16), "n".repeat(16));
+  assert.equal(m.say, "No problems in 3 days.");
+});
+
+test("the week never changes what is wrong now, and today's view ignores older days", () => {
+  const past = [[20000, "on"], [minutesAgo(16, 9), "off", PING], [minutesAgo(16, 11), "on"]];
+  const today = week({ lines: [{ ...FIBRE, past }] }, { view: {} });
+  assert.deepEqual([today.say, today.events, today.wan[0].cells], ["No problems in 24 h.", [], "a".repeat(24)]);
+  const down = { lines: [{ ...FIBRE, state: "off", attributes: PING, past: [[20000, "on"], [24, "off"]] }, LTE] };
+  const [day, whole] = [{}, { week: true }].map((v) => week(down, { view: v }));
+  assert.deepEqual([whole.status, whole.say, whole.level], [day.status, day.say, day.level]);
+  assert.match(whole.say, /no internet for 24 min/);
+});
+
+test("the switch waits for the week to load and is gone without history", () => {
+  const m = week({}, { days: 1 });
+  assert.equal(m.wan[0].cells.length, 24);
+  const html = markup(m, {});
+  assert.match(html, /data-days="7" aria-pressed="true"/);
+  assert.ok(!markup(week({}, { config: { week: false } }), { week: false }).includes("data-days"));
+  assert.ok(!markup(week({}, { config: { timeline: false } }), { timeline: false }).includes("data-days"));
+  assert.ok(!markup(view({}, { history: false }), {}).includes("data-days"));
+});
+
+test("bar height follows the traffic of all lines on one scale", () => {
+  const m = view({ lines: [{ ...FIBRE, rxBytes: [[1500, "0"], [121, "0"], [120, String(4 * GB)], [61, String(4 * GB)], [60, String(5 * GB)]] },
+    { ...LTE, rxBytes: [[1500, "0"], [1400, "90000000"]] }] });
+  const [fibre, lte] = m.wan;
+  assert.equal(Math.max(...fibre.bars), 24);
+  assert.equal(fibre.bars.filter((h) => h > 7).length, 2);
+  assert.equal(fibre.traffic, "5.0 GB in 24 h");
+  assert.ok(lte.bars.every((h) => h === 7));
+  assert.equal(lte.traffic, "");
+  const off = view({ lines: [{ ...FIBRE, rxBytes: [[1500, "0"], [120, String(4 * GB)]] }] }, { config: { traffic: false } }).wan[0];
+  assert.deepEqual([off.bars, off.traffic], [null, ""]);
+  assert.equal(view({ lines: [FIBRE] }).wan[0].bars, null);
+});
+
+test("a jump of the counter belongs to the last minute, only one step can be older", () => {
+  const m = view({ lines: [{ ...FIBRE, rxBytes: [[1500, "0"], [660, "0"], [60, String(6 * GB)]] }] });
+  const { bars } = m.wan[0];
+  assert.equal(bars.filter((h) => h > 7).length, 1);
+  assert.equal(bars.indexOf(24), 22);
+});
+
+test("a restarted counter counts from zero", () => {
+  const m = view({ lines: [{ ...FIBRE, rxBytes: [[1500, String(9 * GB)], [180, String(9 * GB)], [120, String(2 * GB)]] }] });
+  assert.equal(m.wan[0].traffic, "2.0 GB in 24 h");
+});
+
+test("a tapped line opens in place with its week", () => {
+  const id = "binary_sensor.home_line1";
+  const spec = { lines: [{ ...FIBRE, download: 14.2e6, sessions: [9000], rxBytes: [[20000, "0"], [minutesAgo(16, 9), "0"], [minutesAgo(16, 9, 1), String(3 * GB)]],
+    past: [[20000, "on"], [minutesAgo(16, 9), "off", PING], [minutesAgo(16, 9, 2), "on"]] }] };
+  const m = week(spec, { view: { open: id } });
+  const { more } = m.wan[0];
+  assert.deepEqual(more.facts, [["Now", "↓ 14 ↑ 0 Mbit/s"], ["Connected for", "6 d 6 h"], ["Address", "192.0.2.1"], ["Last 24 h", "under 100 MB"], ["Last 7 days", "3.0 GB"]]);
+  assert.deepEqual(more.days.map((d) => d.day), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+  assert.equal(more.last, "Last problem: no internet, Wed 09:00");
+  const html = markup(m, {});
+  assert.match(html, new RegExp(`data-open="${id}" aria-expanded="true"`));
+  assert.ok(html.includes(`data-id="${id}"`) && html.includes("Open in Home Assistant") && html.includes("3.0 GB"));
+  assert.equal(week(spec, { view: { open: id }, days: 1 }).wan[0].more.days, null);
+  assert.ok(!markup(week(spec, { view: {} }), {}).includes("Open in Home Assistant"));
+  const plain = markup(week(spec, { config: { expand: false }, view: { open: id } }), { expand: false });
+  assert.ok(plain.includes(`data-id="${id}"`) && !plain.includes("data-open"));
+});
+
+test("traffic joins the first row that has room and never pushes the route badge away", () => {
+  const rxBytes = [[1500, "0"], [120, String(4 * GB)]];
+  const html = (lines, extras = null) => markup(view({ lines }, { extras }), {}).split('<div class="sub">').slice(1).map((x) => x.split("</div>")[0].replace(/<[^>]*>/g, ""));
+  const use = { lines: { GigabitEthernet1: { devices: 5 }, UsbLte0: { devices: 1 } } };
+  assert.deepEqual(html([{ ...FIBRE, rxBytes }, { ...LTE, rxBytes }], use), ["PrimaryDefault route", "5 devices · 4.0 GB in 24 h", "Backup 1 · 1 device · 4.0 GB in 24 h"]);
+  assert.deepEqual(html([FIBRE, { ...VPN, rxBytes }]).slice(1), ["WireGuard · Backup 1 · 4.0 GB in 24 h"]);
+});
+
+test("lines that are switched off fold into one row", () => {
+  const off = { state: "off", attributes: { link_state: "down", summary_layers: { conf: "disabled" } } };
+  const spec = { lines: [FIBRE, { ...LTE, ...off }, { ...VPN, ...off }] };
+  const words = (html) => html.replace(/<\/?span[^>]*>/g, "");
+  const shut = words(markup(view(spec), {}));
+  assert.ok(shut.includes("1 line is off: LTE antenna") && shut.includes("1 VPN is off: vpn-nl121"));
+  assert.ok(!shut.includes("Backup 1"));
+  const open = markup(week(spec, { view: { unfold: true } }), {});
+  assert.ok(open.includes("Backup 1") && open.includes('aria-expanded="true"'));
+  assert.ok(markup(view(spec, { config: { expand: false } }), { expand: false }).includes("Backup 1"));
+});
+
+test("the short card lists names and opens only what is broken", () => {
+  const config = { short: true };
+  const extras = { lines: { GigabitEthernet1: { devices: 5 } } };
+  const calm = markup(view({ lines: [FIBRE, LTE, VPN] }, { config, extras }), config);
+  for (const text of ['class="cells', "data-days", "Primary", "Last problems", 'class="group"']) assert.ok(!calm.includes(text), text);
+  for (const text of ["Village", "5 devices", "Ready", "vpn-nl121"]) assert.ok(calm.includes(text), text);
+  const bad = markup(view({ lines: [{ ...FIBRE, state: "off", attributes: PING, past: [[1500, "on"], [24, "off"]] }, LTE], route: "UsbLte0" }, { config, extras }), config);
+  assert.equal(bad.split('class="cells').length - 1, 1);
+  assert.ok(bad.includes("Primary") && bad.includes("No internet") && !bad.includes("Backup 1"));
+  assert.equal(toForm({}).short, false);
 });

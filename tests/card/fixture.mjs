@@ -4,7 +4,6 @@ export const NOW = Date.parse("2026-12-19T18:00:00Z");
 const T = NOW / 1000;
 /** Seconds since the epoch, `minutes` before now. */
 export const ago = (minutes) => T - minutes * 60;
-const iso = (minutes) => new Date(ago(minutes) * 1000).toISOString();
 
 const UP = { conf: "running", link: "running", ipv4: "running", ctrl: "running" };
 export const PENDING = { link_state: "up", summary_layers: { ...UP, ipv4: "pending" } };
@@ -17,7 +16,9 @@ export const PING = { link_state: "up", ping_check_status: "fail" };
  * `rxBytes` and `txBytes` are optional histories of the line's byte counters,
  * with display units `rxBytesUnit` and `txBytesUnit` (B by default).
  */
-export function home(spec = {}, { darkMode = true } = {}) {
+export function home(spec = {}, { darkMode = true, now = NOW } = {}) {
+  const ago = (minutes) => now / 1000 - minutes * 60;
+  const iso = (minutes) => new Date(ago(minutes) * 1000).toISOString();
   const r = { key: "home", name: "Home", lines: [{}], tunnels: [], boots: [9000], routePast: [], ...spec };
   const hass = { entities: {}, devices: {}, states: {}, themes: { darkMode }, locale: { language: "en", time_format: "24" }, history: {} };
   const entry = `ENTRY${r.key.toUpperCase()}`;
