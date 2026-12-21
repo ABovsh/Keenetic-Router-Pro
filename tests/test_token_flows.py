@@ -21,6 +21,8 @@ from test_integration_lifecycle import _FakeCoordinator, _FakeEntry, _hass
 
 HTTPS = {"host": TEST_HOST, "ssl": True, "port": 443}
 TOKEN_DATA = {**HTTPS, CONF_ACCESS_TOKEN: TOKEN}
+SYSTEM = {"device": "Router", "hostname": "router"}
+INTERFACES = {"Bridge0": {"mac": "aa:bb:cc:00:00:01"}}
 CAPABLE = {"WWW-Authenticate": "x-ndw2-interactive, x-ndw4-interactive"}
 
 
@@ -46,8 +48,8 @@ async def test_setup_probes_before_asking_only_for_token(monkeypatch):
         monkeypatch,
         FakeResponse(401, headers=CAPABLE),
         FakeResponse(401),
-        FakeResponse(json_data={"device": "Router"}),
-        FakeResponse(json_data={}),
+        FakeResponse(json_data=SYSTEM),
+        FakeResponse(json_data=INTERFACES),
     )
     monkeypatch.setattr(KeeneticClient, "async_get_clients", AsyncMock(return_value=[]))
     flow = _flow()
@@ -93,7 +95,9 @@ async def test_token_replacement(monkeypatch, step):
     flow = _flow()
     flow.context = {"entry_id": entry.entry_id}
     flow.hass.config_entries = ConfigEntries(entry)
-    session = _session(monkeypatch, FakeResponse(json_data={}), FakeResponse(json_data={}))
+    session = _session(
+        monkeypatch, FakeResponse(json_data=SYSTEM), FakeResponse(json_data=INTERFACES)
+    )
     handler = getattr(flow, "async_step_" + step)
     form = await handler()
     if step == "reauth_confirm":
@@ -185,7 +189,7 @@ async def test_one_paste_repair(monkeypatch, outcome):
     hass = SimpleNamespace(config_entries=entries)
     session = _session(
         monkeypatch,
-        FakeResponse(403 if outcome == "invalid" else 200, json_data={}),
+        FakeResponse(403 if outcome == "invalid" else 200, json_data=SYSTEM),
         FakeResponse(
             json_data={
                 "Bridge0": {
@@ -230,3 +234,60 @@ async def test_one_paste_repair(monkeypatch, outcome):
         assert not session.calls
     else:
         assert session.calls[0][2]["headers"] == HEADER
+
+
+@pytest.mark.parametrize("step", ["setup", "repair", "reauth_confirm", "reconfigure_connection"])
+@pytest.mark.parametrize(
+    "system,interfaces",
+    [({}, {}), ({}, INTERFACES), (SYSTEM, {}), (SYSTEM, ["bad"])],
+)
+async def test_token_requires_both_critical_reads(monkeypatch, step, system, interfaces):
+    from custom_components.keenetic_router_pro.repairs import SwitchToTokenFlow
+
+    entry = _entry()
+    entry.domain = DOMAIN
+    entry.data.update(HTTPS)
+    if step in ("reauth_confirm", "reconfigure_connection"):
+        entry.data = dict(TOKEN_DATA)
+    original = entry.data.copy()
+    entries = ConfigEntries(entry)
+    entries.async_reload = AsyncMock()
+    _session(monkeypatch, FakeResponse(json_data=system), FakeResponse(json_data=interfaces))
+    monkeypatch.setattr(KeeneticClient, "async_get_clients", AsyncMock(return_value=[]))
+    flow = _flow()
+    flow.context = {"entry_id": entry.entry_id}
+    flow.hass.config_entries = entries
+    token = {CONF_ACCESS_TOKEN: "replacement"}
+    if step == "repair":
+        repair = SwitchToTokenFlow(entry.entry_id)
+        repair.hass = flow.hass
+        result = await repair.async_step_token(token)
+    elif step == "setup":
+        flow._user_input = dict(HTTPS)
+        result = await flow.async_step_token(token)
+    elif step == "reauth_confirm":
+        result = await flow.async_step_reauth_confirm(token)
+    else:
+        result = await flow.async_step_reconfigure_connection({**HTTPS, **token})
+
+    assert entry.data == original
+    assert entries.updated == []
+    entries.async_reload.assert_not_awaited()
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "token_no_data"}
+
+
+async def test_token_must_confirm_existing_router_mac(monkeypatch):
+    entry = _entry()
+    entry.data = dict(TOKEN_DATA)
+    flow = _flow()
+    flow.context = {"entry_id": entry.entry_id}
+    flow.hass.config_entries = ConfigEntries(entry)
+    _session(
+        monkeypatch,
+        FakeResponse(json_data=SYSTEM),
+        FakeResponse(json_data={"Bridge0": {"mac": "00:00:00:00:00:00"}}),
+    )
+    result = await flow.async_step_reauth_confirm({CONF_ACCESS_TOKEN: "replacement"})
+    assert flow.hass.config_entries.updated == []
+    assert result["reason"] == "wrong_router"

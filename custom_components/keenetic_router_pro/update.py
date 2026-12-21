@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import KeeneticApiError, KeeneticClient
+from .api import KeeneticApiError, KeeneticAuthError, KeeneticClient
 from .const import FIELD_CONNECTED, FIRMWARE_UPDATE_POLL_S, FIRMWARE_UPDATE_WINDOW_S
 from .coordinator import KeeneticCoordinator
 from .entity import ControllerEntity, MeshEntity
@@ -185,6 +185,11 @@ class _FirmwareUpdate(UpdateEntity):
                 async with asyncio.timeout(remaining):
                     progress = await self._async_read_update_progress()
                     installed = await self._async_read_installed_version()
+            except KeeneticAuthError as err:
+                # A password session can get an endpoint 401 during reboot
+                # even after successful login. A rejected token cannot recover.
+                if err.status != 401 or self._client._token_rejection_status is not None:
+                    raise HomeAssistantError("Firmware update authentication rejected") from err
             except _REBOOT_WAIT_ERRORS as err:
                 _LOGGER.debug("Firmware reboot poll failed: %s", type(err).__name__)
             if installed and installed != before:

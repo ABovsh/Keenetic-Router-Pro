@@ -10,7 +10,7 @@ import aiohttp
 
 from ...const import DOMAIN, FIELD_CONNECTED, LINK_STATE_DOWN, LINK_STATE_UP
 from ...utils import coerce_bool
-from ..errors import KeeneticApiError
+from ..errors import KeeneticApiError, KeeneticAuthError
 from ..helpers import (
     _dict_items,
     _is_endpoint_missing,
@@ -37,7 +37,7 @@ class MeshMixin:
 
         try:
             fallback_nodes = await self._get_mesh_nodes_from_clients(clients=clients)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeeneticAuthError):
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             _LOGGER.debug("mesh fallback from clients failed: %s", err)

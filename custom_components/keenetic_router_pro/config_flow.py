@@ -340,6 +340,11 @@ def _reauth_schema(entry_data: dict[str, Any]) -> vol.Schema:
     return vol.Schema(fields)
 
 
+def _has_router_data(system: Any, interfaces: Any) -> bool:
+    """Both critical reads must be usable on the first coordinator refresh."""
+    return all(isinstance(payload, dict) and payload for payload in (system, interfaces))
+
+
 class RouterValidation:
     """Shared connection and identity checks for configuration and Repairs."""
 
@@ -372,7 +377,7 @@ class RouterValidation:
         if CONF_ACCESS_TOKEN in new_data and not new_data.get(CONF_SSL):
             return {"base": "token_requires_https"}
         try:
-            _, _, interfaces = await self._async_connect(new_data)
+            _, system, interfaces = await self._async_connect(new_data)
         except KeeneticRciBlockedError:
             return {"base": "rci_blocked"}
         except KeeneticAuthError:
@@ -385,16 +390,19 @@ class RouterValidation:
             _LOGGER.error("Unexpected error during %s: %s", log_context, type(err).__name__)
             return {"base": "unknown"}
 
-        if self._router_mac_mismatch(entry.unique_id, interfaces):
+        token = CONF_ACCESS_TOKEN in new_data
+        if token and not _has_router_data(system, interfaces):
+            return {"base": "token_no_data"}
+        if self._router_mac_mismatch(entry.unique_id, interfaces, require_match=token):
             return {"base": ABORT_WRONG_ROUTER}
 
         return None
 
     @staticmethod
     def _router_mac_mismatch(
-        unique_id: str | None, interfaces: dict[str, Any]
+        unique_id: str | None, interfaces: dict[str, Any], *, require_match: bool = False
     ) -> bool:
-        """Report a mismatch only when both the entry and probe have MAC evidence."""
+        """Token changes must confirm a MAC-based entry even if the probe omits MACs."""
         suffix = (unique_id or "").strip().rpartition(" ")[2].lower()
         if not re.fullmatch(r"[0-9a-f]{8}", suffix) or not isinstance(interfaces, dict):
             return False
@@ -409,7 +417,7 @@ class RouterValidation:
             if mac.replace(":", "").endswith(suffix):
                 return False
             has_mac = True
-        return has_mac
+        return has_mac or require_match
 
 
 class KeeneticRouterProConfigFlow(RouterValidation, config_entries.ConfigFlow, domain=DOMAIN):
@@ -604,6 +612,10 @@ class KeeneticRouterProConfigFlow(RouterValidation, config_entries.ConfigFlow, d
                 data = {**self._user_input, **user_input}
             try:
                 client, system_info, interfaces = await self._async_connect(data)
+                if step_id == "token" and not _has_router_data(system_info, interfaces):
+                    return self.async_show_form(
+                        step_id=step_id, data_schema=schema, errors={"base": "token_no_data"}
+                    )
                 unique_id, title = self._unique_id_from_router(
                     system_info, interfaces, data[CONF_HOST]
                 )

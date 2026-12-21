@@ -228,3 +228,31 @@ async def test_controller_redirect_or_lockdown_does_not_blame_token(status):
         await client.async_start_node_firmware_update("192.0.2.5", node_cid="member")
     assert "authentication rejected" not in str(exc.value)
     assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_unbatched_refresh_stops_sending_rejected_token(status):
+    client = token_client()
+    client._rci_batch_supported = False
+    session = TokenSession([FakeResponse(status) for _ in range(20)])
+    await client.async_start(session)
+    coordinator = KeeneticCoordinator(SimpleNamespace(), client)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    assert len(session.calls) == 1
+
+    with pytest.raises(KeeneticAuthError) as exc:
+        await client.async_get_interfaces()
+    assert exc.value.status == status
+    with pytest.raises(HomeAssistantError):
+        await client.async_start_node_firmware_update("192.0.2.5", node_cid="member")
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("read", ["async_get_update_progress", "async_get_mesh_nodes"])
+async def test_firmware_reads_propagate_token_rejection(read):
+    client = token_client()
+    await client.async_start(TokenSession([FakeResponse(401)]))
+    with pytest.raises(KeeneticAuthError):
+        await getattr(client, read)()

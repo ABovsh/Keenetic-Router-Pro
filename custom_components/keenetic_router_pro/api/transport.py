@@ -56,6 +56,7 @@ class _Transport:
                 raise KeeneticApiError("Choose a single authentication method")
 
         self._access_token = access_token
+        self._token_rejection_status: int | None = None
         self._token_supported: bool | None = None
         self._host = target.host
         self._username = username

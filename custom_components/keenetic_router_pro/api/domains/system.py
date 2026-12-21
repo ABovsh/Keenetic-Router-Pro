@@ -503,7 +503,7 @@ class SystemMixin:
                 "stage": data.get("stage"),
                 "eta_seconds": data.get("eta"),
             }
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeeneticAuthError):
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             _LOGGER.debug("firmware progress fetch failed: %s", type(err).__name__)

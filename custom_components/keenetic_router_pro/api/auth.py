@@ -301,6 +301,9 @@ class _AuthMixin:
         if rejected is None and self._authenticated:
             return
         if self._access_token is not None:
+            # Replacing credentials creates a new client. This one cannot renew a token.
+            if self._token_rejection_status is not None:
+                raise KeeneticAuthError("Access token rejected", status=self._token_rejection_status)
             self._auth_header = {"X-NDMA-TKN": self._access_token}
             self._authenticated = True
             return
@@ -324,6 +327,7 @@ class _AuthMixin:
             raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE, status=403)
         if response.status in (401, 403):
             self._authenticated = False
+            self._token_rejection_status = response.status
             raise KeeneticAuthError("Access token rejected", status=response.status)
         if 300 <= response.status < 400:
             raise KeeneticApiError("Refused a redirect with an access token", status=response.status)

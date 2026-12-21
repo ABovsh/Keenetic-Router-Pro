@@ -95,6 +95,7 @@
       "invalid_auth": "Invalid authentication credentials",
       "cannot_connect": "Cannot connect to router",
       "unknown": "Unknown error occurred",
+      "token_no_data": "Cannot read router system or interface data. Check the token user's permissions.",
       "token_requires_https": "Access tokens require HTTPS. Turn on SSL and use the router's HTTPS address and port.",
       "rci_blocked": "The router refuses API access on this address and port. KeeneticOS 5.1.9 closed API port 79, so port forwards to 79 and KeenDNS web-app proxies no longer work. Enter the router web address instead (for example 192.168.1.1, port 80, or the KeenDNS name with SSL) and turn on challenge authentication."
     },
@@ -212,6 +213,7 @@
         "error": {
           "invalid_auth": "The router rejected the token. Check it or create a new one.",
           "cannot_connect": "Cannot connect to the router.",
+          "token_no_data": "Cannot read router system or interface data. Check the token user's permissions.",
           "token_requires_https": "Reconfigure the connection for HTTPS before adding a token.",
           "rci_blocked": "The router blocks API access at this address.",
           "wrong_router": "Connect to the same Keenetic router configured in this entry.",
