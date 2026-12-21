@@ -35,7 +35,9 @@ def test_token_steps_and_repair_have_setup_instructions():
     assert strings == _load_json(INTEGRATION / "translations" / "en.json")
     steps = strings["config"]["step"]
     issue = strings["issues"]["switch_to_token"]
-    assert issue["title"] == "Switch to an access token"
+    assert issue["title"] == "Switch {title} to an access token"
+    # hassfest: a fixable issue carries its text in the fix flow, not both.
+    assert "description" not in issue
     for step in (steps["token"], issue["fix_flow"]["step"]["token"]):
         assert step["data"] == {"access_token": "Access token"}
         assert "Web interface" in step["description"]
