@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST
+from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -552,7 +552,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 is_fixable=True,
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=ISSUE_SWITCH_AUTH,
-                translation_placeholders={"title": entry.title, "host": entry.data[CONF_HOST]},
+                translation_placeholders={"title": entry.title, "host": host},
                 data={"entry_id": entry.entry_id},
             )
         else:
