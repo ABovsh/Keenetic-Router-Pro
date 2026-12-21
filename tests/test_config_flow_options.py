@@ -192,7 +192,9 @@ async def test_options_flow_creates_temporary_client_without_runtime_client(
     monkeypatch.setattr(config_flow, "KeeneticClient", TemporaryClient)
     entry = _entry()
     flow = KeeneticOptionsFlow(entry)
-    flow.hass = SimpleNamespace(config_entries=ConfigEntries(), data={})
+    flow.hass = SimpleNamespace(
+        config_entries=ConfigEntries(), data={}, bus=SimpleNamespace(async_listen_once=lambda *_: None)
+    )
     _pin_flow_result_helpers(flow)
 
     result = await flow.async_step_init()

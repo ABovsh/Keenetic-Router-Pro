@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import aiohttp
 
+from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
@@ -22,6 +23,15 @@ def async_get_keenetic_session(hass: HomeAssistant) -> aiohttp.ClientSession:
     """
     session = hass.data.get(_SESSION_KEY)
     if session is None or session.closed:
-        session = async_create_clientsession(hass, cookie_jar=aiohttp.DummyCookieJar())
+        # Without auto-cleanup Home Assistant would close the session when the
+        # entry that happened to create it unloads, under every other router.
+        session = async_create_clientsession(
+            hass, auto_cleanup=False, cookie_jar=aiohttp.DummyCookieJar()
+        )
         hass.data[_SESSION_KEY] = session
+
+        async def _close(_event: object) -> None:
+            await session.close()
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, _close)
     return session

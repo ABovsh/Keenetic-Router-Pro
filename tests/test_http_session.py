@@ -96,10 +96,10 @@ async def test_integration_session_signs_in_repeatedly(monkeypatch) -> None:
 
     def _create(_hass, **kwargs):
         created.append(kwargs)
-        return aiohttp.ClientSession(**kwargs)
+        return aiohttp.ClientSession(cookie_jar=kwargs["cookie_jar"])
 
     monkeypatch.setattr(http_session, "async_create_clientsession", _create)
-    hass = SimpleNamespace(data={})
+    hass = SimpleNamespace(data={}, bus=SimpleNamespace(async_listen_once=lambda *_: None))
     runner, port = await _start_router()
     session = http_session.async_get_keenetic_session(hass)
     try:
@@ -118,11 +118,11 @@ async def test_closed_integration_session_is_replaced(monkeypatch) -> None:
     sessions: list[aiohttp.ClientSession] = []
 
     def _create(_hass, **kwargs):
-        sessions.append(aiohttp.ClientSession(**kwargs))
+        sessions.append(aiohttp.ClientSession(cookie_jar=kwargs["cookie_jar"]))
         return sessions[-1]
 
     monkeypatch.setattr(http_session, "async_create_clientsession", _create)
-    hass = SimpleNamespace(data={})
+    hass = SimpleNamespace(data={}, bus=SimpleNamespace(async_listen_once=lambda *_: None))
     first = http_session.async_get_keenetic_session(hass)
     await first.close()
     second = http_session.async_get_keenetic_session(hass)
@@ -136,3 +136,30 @@ def test_setup_and_config_flow_use_the_integration_session() -> None:
     for module in (integration, config_flow):
         assert module.async_get_keenetic_session is http_session.async_get_keenetic_session
         assert not hasattr(module, "async_get_clientsession")
+
+
+async def test_session_outlives_the_entry_that_created_it(monkeypatch) -> None:
+    """One router's reload must not close the session the others still use.
+
+    Home Assistant closes an auto-cleanup session when the config entry that
+    created it unloads. The session is shared, so it is created without
+    auto-cleanup and closed only when Home Assistant stops.
+    """
+    created: list[dict] = []
+    listeners: dict[str, object] = {}
+
+    def _create(_hass, **kwargs):
+        created.append(kwargs)
+        return aiohttp.ClientSession(cookie_jar=kwargs["cookie_jar"])
+
+    monkeypatch.setattr(http_session, "async_create_clientsession", _create)
+    bus = SimpleNamespace(async_listen_once=lambda event, cb: listeners.setdefault(event, cb))
+    hass = SimpleNamespace(data={}, bus=bus)
+    session = http_session.async_get_keenetic_session(hass)
+    assert created[0]["auto_cleanup"] is False
+    assert not session.closed
+    close = listeners["homeassistant_close"]
+    result = close(None)
+    if result is not None:
+        await result
+    assert session.closed

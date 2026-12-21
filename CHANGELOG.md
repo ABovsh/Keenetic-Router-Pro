@@ -22,6 +22,7 @@ git log.
 
 ### 🐛 Fixed
 
+- **Reloading one router no longer breaks the others.** Changing, reauthenticating or reloading one entry used to stop every other Keenetic entry with "Session is closed" until it was reloaded too.
 - **The integration no longer loses its icon.** It now ships with the integration, because Home Assistant stopped hosting icons of custom integrations.
 - **Internet, VPN and firmware sensors no longer change when the router refuses a read.** A refusal used to look like an outage, a failover, a lost tunnel or "no update". Incoming IPsec attempts no longer appear as an "(unnamed)" tunnel.
 - **Connected turns off when the cable is unplugged.** This covers uplinks without a ping check. The others return to their ping check after the router briefly stops reporting it.

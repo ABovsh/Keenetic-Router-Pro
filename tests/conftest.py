@@ -472,6 +472,7 @@ diagnostics.async_redact_data = _async_redact_data
 components.diagnostics = diagnostics
 
 const = types.ModuleType("homeassistant.const")
+const.EVENT_HOMEASSISTANT_CLOSE = "homeassistant_close"
 const.CONF_HOST = "host"
 const.CONF_DEVICE_ID = "device_id"
 const.CONF_DOMAIN = "domain"
