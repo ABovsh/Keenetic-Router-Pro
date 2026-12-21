@@ -529,12 +529,11 @@ test("a tapped line opens in place with its week", () => {
   const m = week(spec, { view: { open: id } });
   const { more } = m.wan[0];
   assert.deepEqual(more.facts, [["Now", "↓ 14 ↑ 0 Mbit/s"], ["Connected for", "6 d 6 h"], ["Address", "192.0.2.1"], ["Last 24 h", "under 100 MB"], ["Last 7 days", "3.0 GB"]]);
-  assert.deepEqual(more.days.map((d) => d.day), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
   assert.equal(more.last, "Last problem: no internet, Wed 09:00");
   const html = markup(m, {});
   assert.match(html, new RegExp(`data-open="${id}" aria-expanded="true"`));
   assert.ok(html.includes(`data-id="${id}"`) && html.includes("Open in Home Assistant") && html.includes("3.0 GB"));
-  assert.equal(week(spec, { view: { open: id }, days: 1 }).wan[0].more.days, null);
+  assert.ok(!html.includes('class="days"'), "no chart by day under an opened line");
   assert.ok(!markup(week(spec, { view: {} }), {}).includes("Open in Home Assistant"));
   const plain = markup(week(spec, { config: { expand: false }, view: { open: id } }), { expand: false });
   assert.ok(plain.includes(`data-id="${id}"`) && !plain.includes("data-open"));

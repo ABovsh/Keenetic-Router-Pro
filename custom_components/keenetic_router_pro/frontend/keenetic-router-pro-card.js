@@ -445,7 +445,7 @@ function lookBack(router, hass, config, history, now, today) {
   };
 }
 
-/** Facts and the week of the line that was opened. */
+/** Facts about the line that was opened. */
 function details(l, row, day, back, hass) {
   const facts = [];
   if (row.speed) facts.push(["Now", `↓ ${megabits(row.speed[0])} ↑ ${megabits(row.speed[1])} Mbit/s`]);
@@ -456,9 +456,7 @@ function details(l, row, day, back, hass) {
   const bytes = back?.lines.get(l.entity).volume;
   if (bytes) facts.push(["Last 7 days", amount(total(bytes))]);
   const last = back?.events.find((e) => e.id === l.entity || e.kind === "restart");
-  const days = bytes && total(bytes) >= STEP
-    ? Array.from({ length: DAYS }, (_, i) => ({ day: weekday(back.strip[i * 4][0]), bytes: total(bytes.slice(i * 4, i * 4 + 4)) })) : null;
-  return { facts, days, last: last ? `Last problem: ${last.text.toLowerCase()}, ${dated(last.from, hass)}` : "" };
+  return { facts, last: last ? `Last problem: ${last.text.toLowerCase()}, ${dated(last.from, hass)}` : "" };
 }
 
 /**
@@ -591,10 +589,8 @@ function cellsMarkup({ cells: text, bars }, week) {
 const CHEVRON = '<svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
 
 function moreMarkup(l) {
-  const { facts, days, last } = l.more;
-  const most = days ? Math.max(...days.map((d) => d.bytes)) : 0;
+  const { facts, last } = l.more;
   return `<div class="more">${facts.map(([name, value]) => `<div class="fact"><span>${name}</span><span>${esc(value)}</span></div>`).join("")}${
-    days ? `<div class="days">${days.map((d) => `<div><small>${d.bytes === most ? amount(d.bytes) : ""}</small><i style="height:${Math.max(3, Math.round((44 * d.bytes) / most))}px"></i><span>${d.day}</span></div>`).join("")}</div>` : ""}${
     last ? `<div class="last">${esc(last)}</div>` : ""}<button type="button" class="link" data-id="${esc(l.id)}">Open in Home Assistant</button></div>`;
 }
 
@@ -695,8 +691,6 @@ strong.ok{color:var(--accent)}strong.warn{color:var(--warn)}strong.bad{color:var
 .chevron{flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}[aria-expanded=true] .chevron{transform:rotate(180deg)}
 .more{margin:9px 0 3px 48px;padding-top:8px;border-top:1px solid var(--line);font-size:14px}
 .fact{display:flex;justify-content:space-between;gap:12px;padding:1px 0;font-variant-numeric:tabular-nums}.fact span:first-child,.last{color:var(--sub)}.fact span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0}
-.days{display:flex;gap:6px;margin:10px 0 8px}.days div{flex:1;min-width:0;height:80px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;font-size:12px;color:var(--sub)}
-.days i{width:100%;margin:2px 0 3px;border-radius:3px 3px 1px 1px;background:var(--accent)}.days small{font-size:12px;color:var(--ink);white-space:nowrap}
 .link{width:auto;padding:6px 0;color:var(--accent);font-weight:500}
 .tile{flex:none;width:36px;height:36px;margin-top:1px;border-radius:50%;display:grid;place-items:center;background:var(--line);color:var(--sub)}
 .live .tile{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}

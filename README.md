@@ -98,7 +98,7 @@ Edit a dashboard, choose **Add card → Keenetic Internet** and select your rout
 The timeline has one bar per hour: **teal** in use, **gray** standby, **amber** a brief outage or reconnect, **red** down for 30 minutes or more. A taller bar means more traffic.
 
 - **24 h / 7 days** switches the timeline and the list of problems. In the week view, one bar is six hours.
-- **Tap a line** to open its speed, connection time, address and traffic for each day. Lines you switched off fold into one row.
+- **Tap a line** to open its speed, connection time, address and traffic totals. Lines you switched off fold into one row.
 - **Short card, only problems open** lists just the names while everything works. It is off by default.
 
 The card reads the Home Assistant history, so the week goes back only as far as your recorder keeps data. Traffic needs the line's **RX Bytes** and **TX Bytes** sensors and is approximate on quiet lines.
