@@ -8,18 +8,17 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
-## Unreleased
+## 2.2.0 - 2026-12-22
 
 ### ✨ Added
 
-- **Sign in with an access token on KeeneticOS 5.2 or later.** Setup asks for a token over HTTPS. Older routers still use a username and password.
-- **Switch to a token in Home Assistant Repairs.** Paste the token once to replace the saved username and password. Mesh firmware updates with a token go through the controller.
-- **Monthly traffic for each internet connection.** An uplink's RX Bytes and TX Bytes keep long-term statistics, so a Statistics graph card shows traffic per day or month. VPN tunnels are not counted twice.
-- **Dashboard: the Keenetic Internet card shows what your internet runs on and what went wrong today.** Bars show traffic, a switch shows 7 days, and a tapped line opens in place.
+- **Sign in with an access token on KeeneticOS 5.2 or later.** Setup asks for a token over HTTPS; a Repairs item switches an existing router from its saved password. Older routers still use a password.
+- **Dashboard: a Keenetic Internet card.** It shows what your internet runs on and what went wrong, with traffic bars, a 7-day view and lines that open in place.
+- **Monthly traffic for each internet connection.** An uplink's RX Bytes and TX Bytes now keep long-term statistics. VPN tunnels are not counted twice.
 
 ### ⚠️ Breaking
 
-- **An SSTP tunnel's Downtime no longer keeps long-term statistics.** New ones start disabled, like WireGuard and OpenVPN. Existing statistics stay, but Home Assistant may show a notice about them.
+- **An SSTP tunnel's Downtime no longer keeps long-term statistics.** New ones start disabled. Existing statistics stay, but Home Assistant may show a notice about them.
 
 ### 🔧 Changed
 
@@ -27,18 +26,13 @@ git log.
 
 ### 🐛 Fixed
 
-- **Reloading one router no longer breaks the others.** Changing, reauthenticating or reloading one entry used to stop every other Keenetic entry with "Session is closed" until it was reloaded too.
-- **The integration no longer loses its icon.** It now ships with the integration, because Home Assistant stopped hosting icons of custom integrations.
-- **Internet, VPN and firmware sensors no longer change when the router refuses a read.** A refusal used to look like an outage, a failover, a lost tunnel or "no update". Incoming IPsec attempts no longer appear as an "(unnamed)" tunnel.
-- **Connected turns off when the cable is unplugged.** This covers uplinks without a ping check. The others return to their ping check after the router briefly stops reporting it.
-- **WAN status no longer shows connected while the line waits for an address.** The failover count ignores the order of several default routes.
-- **Throughput no longer shows a false zero after a missed reading.** The rate covers the whole gap.
-- **Device trackers hold their state through an incomplete router answer.** An expired address no longer moves a device home or away either.
-- **Client counts start as unknown instead of zero.** Absent clients no longer write the same state on every update.
-- **A blocked client stays blocked when the router rejects a new policy.** The selector also stays unknown, not Default, until the policy list is loaded.
-- **Mesh sensors no longer report old data as healthy.** Extenders are no longer added twice when the router briefly stops listing them.
-- **Firmware updates started from Home Assistant no longer finish too early.** Update available is unknown until the first check succeeds.
-- **The Repair about refused API access also appears while the integration is running.** A rejected password is tried once per update.
+- **Reloading one router no longer breaks the others.** Other entries no longer stop with "Session is closed".
+- **A refused or incomplete router answer no longer looks like a change.** It used to look like an outage, a failover, a lost tunnel, "no update", or a device leaving home.
+- **Connection status no longer reads connected when it is not.** This covers an unplugged cable on a line without a ping check, and a line still waiting for an address.
+- **Throughput, client counts and mesh sensors no longer show made-up values.** A missed reading no longer shows zero, and old mesh data is no longer reported as healthy.
+- **A blocked client stays blocked when the router rejects a new policy.** The selector also stays unknown until the policy list is loaded.
+- **Firmware updates started from Home Assistant no longer finish too early.** Update available stays unknown until the first check succeeds.
+- **The integration icon no longer goes missing.** It now ships with the integration.
 
 ## 2.1.0
 
