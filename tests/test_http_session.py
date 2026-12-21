@@ -143,14 +143,27 @@ async def test_session_outlives_the_entry_that_created_it(monkeypatch) -> None:
 
     Home Assistant closes an auto-cleanup session when the config entry that
     created it unloads. The session is shared, so it is created without
-    auto-cleanup and closed only when Home Assistant stops.
+    auto-cleanup and detached only when Home Assistant stops.
     """
     created: list[dict] = []
     listeners: dict[str, object] = {}
 
+    connector = aiohttp.TCPConnector()
+    closed_by_integration: list[bool] = []
+
     def _create(_hass, **kwargs):
         created.append(kwargs)
-        return aiohttp.ClientSession(cookie_jar=kwargs["cookie_jar"])
+        made = aiohttp.ClientSession(
+            connector=connector, connector_owner=False, cookie_jar=kwargs["cookie_jar"]
+        )
+
+        # Home Assistant reports an integration that closes one of its sessions:
+        # they share its connector, so they are detached instead.
+        async def _reported_close() -> None:
+            closed_by_integration.append(True)
+
+        made.close = _reported_close
+        return made
 
     monkeypatch.setattr(http_session, "async_create_clientsession", _create)
     bus = SimpleNamespace(async_listen_once=lambda event, cb: listeners.setdefault(event, cb))
@@ -163,3 +176,6 @@ async def test_session_outlives_the_entry_that_created_it(monkeypatch) -> None:
     if result is not None:
         await result
     assert session.closed
+    assert closed_by_integration == []
+    assert not connector.closed
+    await connector.close()
