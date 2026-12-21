@@ -48,6 +48,7 @@ async def test_setup_probes_before_asking_only_for_token(monkeypatch):
         monkeypatch,
         FakeResponse(401, headers=CAPABLE),
         FakeResponse(401),
+        FakeResponse(401),  # the probe confirms that the token is rejected
         FakeResponse(json_data=SYSTEM),
         FakeResponse(json_data=INTERFACES),
     )
@@ -130,9 +131,12 @@ async def test_options_fallback_uses_token(monkeypatch):
     clients.assert_awaited_once()
 
 
-@pytest.mark.parametrize("mode", ["token", "challenge", "basic", "offline", "legacy"])
+@pytest.mark.parametrize("mode", ["token", "challenge", "basic", "offline", "legacy", "ip"])
 async def test_runtime_raises_one_fixable_issue_for_password_only(monkeypatch, mode):
     data = dict(TOKEN_DATA) if mode == "token" else {**_entry().data, **HTTPS}
+    if mode == "ip":
+        # Older entries stored the address under "ip" instead of "host".
+        data["ip"] = data.pop("host")
     entry = _FakeEntry(data)
     hass = _hass()
     responses = []
@@ -161,7 +165,7 @@ async def test_runtime_raises_one_fixable_issue_for_password_only(monkeypatch, m
     if mode == "token":
         assert session.calls == []
         assert entry.runtime_data.client._auth_header == HEADER
-    elif mode in ("challenge", "basic"):
+    elif mode in ("challenge", "basic", "ip"):
         create.assert_called_once()
         assert create.call_args.args[2] == f"switch_to_token_{entry.entry_id}"
         assert create.call_args.kwargs["is_fixable"] is True
@@ -169,7 +173,7 @@ async def test_runtime_raises_one_fixable_issue_for_password_only(monkeypatch, m
         # Entries often share a title, so the Repair names the router's host too.
         assert create.call_args.kwargs["translation_placeholders"] == {
             "title": entry.title,
-            "host": entry.data["host"],
+            "host": entry.data.get("host") or entry.data["ip"],
         }
         assert len(session.calls) == 2
     else:
@@ -195,6 +199,7 @@ async def test_one_paste_repair(monkeypatch, outcome):
     session = _session(
         monkeypatch,
         FakeResponse(403 if outcome == "invalid" else 200, json_data=SYSTEM),
+        *([FakeResponse(403)] if outcome == "invalid" else []),  # confirming probe
         FakeResponse(
             json_data={
                 "Bridge0": {

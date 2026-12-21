@@ -94,7 +94,7 @@ async def test_token_on_each_request_without_login_or_cookie():
 async def test_rejected_token_starts_reauth_without_retry(status):
     client = token_client()
     response = FakeResponse(status, text=TOKEN)
-    session = TokenSession([response])
+    session = TokenSession([response, FakeResponse(status)])
     await client.async_start(session)
     coordinator = KeeneticCoordinator(SimpleNamespace(), client)
     with pytest.raises(ConfigEntryAuthFailed) as exc:
@@ -102,21 +102,24 @@ async def test_rejected_token_starts_reauth_without_retry(status):
     assert isinstance(exc.value.__cause__, KeeneticAuthError)
     assert exc.value.__cause__.status == status
     assert TOKEN not in "".join(traceback.format_exception(exc.value))
-    assert len(session.calls) == 1
+    # One request plus one probe that confirms the rejection.
+    assert len(session.calls) == 2
+    assert session.calls[1][1].endswith("/rci/show/version")
     assert response.closed
 
 
 @pytest.mark.parametrize("status", [307, 401, 403, 502])
 async def test_token_error_does_not_leak_response(status, caplog):
     client = token_client()
-    session = TokenSession([FakeResponse(status, text=f"echo {TOKEN}")])
+    probe = [FakeResponse(status, text=f"echo {TOKEN}")] if status in (401, 403) else []
+    session = TokenSession([FakeResponse(status, text=f"echo {TOKEN}"), *probe])
     await client.async_start(session)
     with caplog.at_level("DEBUG"), pytest.raises(KeeneticApiError) as exc:
         await client.async_get_interfaces()
     assert isinstance(exc.value, KeeneticAuthError) == (status in (401, 403))
     assert TOKEN not in str(exc.value)
     assert TOKEN not in caplog.text
-    assert len(session.calls) == 1
+    assert len(session.calls) == 1 + len(probe)
 
 
 async def test_token_403_lockdown_stays_distinct():
@@ -140,7 +143,8 @@ async def test_token_connection_error_hides_request_headers():
 @pytest.mark.parametrize("status", [204, 400, 401, 403])
 async def test_mesh_token_dispatch_only_to_controller(status):
     client = token_client()
-    session = TokenSession([FakeResponse(status, text="refused")])
+    probe = [FakeResponse(status)] if status in (401, 403) else []
+    session = TokenSession([FakeResponse(status, text="refused"), *probe])
     await client.async_start(session)
     client._authenticate_to_node = AsyncMock()
     if status == 204:
@@ -149,7 +153,7 @@ async def test_mesh_token_dispatch_only_to_controller(status):
         with pytest.raises(HomeAssistantError):
             await client.async_start_node_firmware_update("192.0.2.5", node_cid="member")
     client._authenticate_to_node.assert_not_awaited()
-    assert len(session.calls) == 1
+    assert len(session.calls) == 1 + len(probe)
     method, url, kwargs = session.calls[0]
     assert method == "POST"
     assert url == f"https://{TEST_HOST}:443/rci/parse"
@@ -240,19 +244,53 @@ async def test_unbatched_refresh_stops_sending_rejected_token(status):
 
     with pytest.raises(ConfigEntryAuthFailed):
         await coordinator._async_update_data()
-    assert len(session.calls) == 1
+    assert len(session.calls) == 2  # the request and the confirming probe
 
     with pytest.raises(KeeneticAuthError) as exc:
         await client.async_get_interfaces()
     assert exc.value.status == status
     with pytest.raises(HomeAssistantError):
         await client.async_start_node_firmware_update("192.0.2.5", node_cid="member")
-    assert len(session.calls) == 1
+    assert len(session.calls) == 2
 
 
 @pytest.mark.parametrize("read", ["async_get_update_progress", "async_get_mesh_nodes"])
 async def test_firmware_reads_propagate_token_rejection(read):
     client = token_client()
-    await client.async_start(TokenSession([FakeResponse(401)]))
+    await client.async_start(TokenSession([FakeResponse(401), FakeResponse(401)]))
     with pytest.raises(KeeneticAuthError):
         await getattr(client, read)()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_refused_command_with_working_token_is_not_a_rejection(status):
+    """Invalid tokens get 403 from KeeneticOS 5.2.2, so a 403 alone proves nothing."""
+    client = token_client()
+    session = TokenSession(
+        [FakeResponse(status), FakeResponse(json_data={"release": "5.2.2"}), FakeResponse(json_data={"ok": 1})]
+    )
+    await client.async_start(session)
+    with pytest.raises(KeeneticApiError) as exc:
+        await client.async_get_interfaces()
+    assert not isinstance(exc.value, KeeneticAuthError)
+    assert exc.value.status == status
+    assert await client._rci_post("parse", "show system") == {"ok": 1}
+    assert len(session.calls) == 3
+
+
+async def test_unanswered_probe_does_not_reject_the_token():
+    client = token_client()
+
+    class Session(TokenSession):
+        async def request(self, method, url, **kwargs):
+            if url.endswith("/rci/show/version"):
+                self.calls.append((method, url, kwargs))
+                raise aiohttp.ClientError("router rebooting")
+            return await super().request(method, url, **kwargs)
+
+    session = Session([FakeResponse(403), FakeResponse(json_data={"ok": 1})])
+    await client.async_start(session)
+    with pytest.raises(KeeneticApiError) as exc:
+        await client.async_get_interfaces()
+    assert not isinstance(exc.value, KeeneticAuthError)
+    assert await client._rci_post("parse", "show system") == {"ok": 1}

@@ -329,7 +329,7 @@ class SystemMixin:
             ):
                 if self._access_token is not None:
                     try:
-                        self._check_token_response(response)
+                        await self._check_token_response(response)
                     except KeeneticApiError as err:
                         # This is a definite refusal, never a lost dispatch reply.
                         raise HomeAssistantError(str(err)) from err

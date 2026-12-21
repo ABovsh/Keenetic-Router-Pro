@@ -212,7 +212,7 @@ class _Transport:
                 )
                 async with resp:
                     if self._access_token is not None:
-                        self._check_token_response(resp)
+                        await self._check_token_response(resp)
                     needs_retry = resp.status == 401
                     if needs_retry:
                         # Auth cookies can expire. Retry once after a fresh

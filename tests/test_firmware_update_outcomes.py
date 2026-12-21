@@ -400,6 +400,8 @@ async def test_token_rejection_ends_firmware_confirmation(monkeypatch, phase, st
     with pytest.raises(HomeAssistantError) as error:
         await entity.async_install(None, False)
     assert clock.now == FIRMWARE_UPDATE_POLL_S
-    assert len(rejected) == 1
+    # The poll and the probe that confirms the rejection; no further polls.
+    assert len(rejected) == 2
+    assert rejected[1].endswith("/rci/show/version")
     assert isinstance(error.value.__cause__, KeeneticAuthError)
     assert writes[-1][1] is False

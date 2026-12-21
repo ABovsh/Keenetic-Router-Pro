@@ -321,16 +321,43 @@ class _AuthMixin:
                 task = self._start_auth_task()
         await asyncio.shield(task)
 
-    def _check_token_response(self, response: aiohttp.ClientResponse) -> None:
+    async def _check_token_response(self, response: aiohttp.ClientResponse) -> None:
         """A token cannot be renewed with a password or a session cookie."""
         if _is_rci_lockdown(response):
             raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE, status=403)
         if response.status in (401, 403):
+            # KeeneticOS answers an invalid token with 403, the same status as a
+            # refused command, so one cheap read decides which this was.
+            valid = await self._token_probe()
+            if valid is None:
+                raise KeeneticApiError("Router did not confirm the token", status=response.status)
+            if valid:
+                raise KeeneticApiError("Router refused this request", status=response.status)
             self._authenticated = False
             self._token_rejection_status = response.status
             raise KeeneticAuthError("Access token rejected", status=response.status)
         if 300 <= response.status < 400:
             raise KeeneticApiError("Refused a redirect with an access token", status=response.status)
+
+    async def _token_probe(self) -> bool | None:
+        """True if the token reads ``show version``, False if refused, None if unknown."""
+        try:
+            async with asyncio.timeout(self._request_timeout):
+                probe = await self._session.request(
+                    "GET",
+                    f"{self._base}/rci/show/version",
+                    headers={"X-NDMA-TKN": self._access_token},
+                    allow_redirects=False,
+                )
+                async with probe:
+                    await probe.read()
+        except (aiohttp.ClientError, TimeoutError):
+            return None
+        if probe.status == 200:
+            return True
+        if probe.status in (401, 403) and not _is_rci_lockdown(probe):
+            return False
+        return None
 
     def _start_auth_task(self) -> asyncio.Task[None]:
         """Join or start the handshake under the auth lock."""
