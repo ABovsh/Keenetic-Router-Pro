@@ -80,34 +80,18 @@ async def test_async_get_policies_propagates_transient_api_failure() -> None:
 
 
 
-async def test_async_get_clients_latches_winner_subpath_for_next_call() -> None:
-    """After a hotspot subpath returns real data once, future calls try it first."""
-    from custom_components.keenetic_router_pro.const import RCI_HOTSPOT_HOST_PATHS
-
+async def test_async_get_clients_asks_for_the_live_table_first_every_time() -> None:
+    """Saved settings have no presence, so one empty live answer must not promote them."""
     client = _client()
-    winner_path = RCI_HOTSPOT_HOST_PATHS[-1]
-    payload = {"host": [{"mac": "AA:BB:CC:00:00:01", "active": "yes"}]}
+    live, saved = RCI_HOTSPOT_HOST_PATHS
+    phone = {"mac": "AA:BB:CC:00:00:01", "active": "yes"}
+    client._rci_get = AsyncMock(
+        side_effect=[{"host": []}, {"host": [{"mac": phone["mac"], "policy": "Policy0"}]}, {"host": [phone]}]
+    )
 
-    call_log: list[str] = []
-
-    async def fake_get(subpath: str, **_):
-        call_log.append(subpath)
-        return payload if subpath == winner_path else {}
-
-    client._rci_get = fake_get
-
-    items = await client.async_get_clients()
-    assert items
-    assert items[0]["mac"] == "AA:BB:CC:00:00:01"
-    assert client._hotspot_subpath_winner == winner_path
-    assert call_log == list(RCI_HOTSPOT_HOST_PATHS)
-
-    call_log.clear()
-    items = await client.async_get_clients()
-    assert items
-    assert items[0]["mac"] == "AA:BB:CC:00:00:01"
-    assert call_log[0] == winner_path
-    assert len(call_log) == 1
+    assert await client.async_get_clients() == [{"mac": phone["mac"], "policy": "Policy0"}]
+    assert await client.async_get_clients() == [phone]
+    assert [call.args for call in client._rci_get.await_args_list] == [(live,), (saved,), (live,)]
 
 
 async def test_async_get_clients_raises_after_all_transient_subpath_failures() -> None:
@@ -118,12 +102,8 @@ async def test_async_get_clients_raises_after_all_transient_subpath_failures() -
         await client.async_get_clients()
 
 
-@pytest.mark.parametrize("has_winner", [False, True], ids=["no-winner", "winner"])
-async def test_async_get_clients_stops_on_transient_error(has_winner: bool) -> None:
+async def test_async_get_clients_stops_on_transient_error() -> None:
     client = _client()
-    first, fallback = RCI_HOTSPOT_HOST_PATHS
-    if has_winner:
-        client._hotspot_subpath_winner = fallback
     error = KeeneticApiError("HTTP 503")
     client._rci_get = AsyncMock(side_effect=[error, {"host": []}])
 
@@ -131,7 +111,7 @@ async def test_async_get_clients_stops_on_transient_error(has_winner: bool) -> N
         await client.async_get_clients()
 
     assert raised.value is error
-    client._rci_get.assert_awaited_once_with(fallback if has_winner else first)
+    client._rci_get.assert_awaited_once_with(RCI_HOTSPOT_HOST_PATHS[0])
 
 
 @pytest.mark.parametrize(

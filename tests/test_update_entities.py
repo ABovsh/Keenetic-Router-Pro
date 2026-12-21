@@ -91,6 +91,9 @@ def test_router_firmware_install_rejects_unaccepted_update() -> None:
     """A false router response should surface as a Home Assistant action error."""
 
     class Client:
+        async def async_get_current_version_info(self) -> dict[str, Any]:
+            return {"title": "4.2.0"}
+
         async def async_start_firmware_update(self) -> bool:
             return False
 
@@ -209,6 +212,9 @@ def test_router_firmware_install_preserves_cancellation(
     """Firmware update sleeps and polls must not swallow cancellation."""
 
     class Client:
+        async def async_get_current_version_info(self) -> dict[str, Any]:
+            return {"title": "4.2.0"}
+
         async def async_start_firmware_update(self) -> bool:
             return True
 

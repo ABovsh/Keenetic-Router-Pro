@@ -462,16 +462,23 @@ trigger_helper.TriggerInfo = Any
 helpers.trigger = trigger_helper
 sys.modules["homeassistant.helpers.trigger"] = trigger_helper
 
+repairs = types.ModuleType("homeassistant.components.repairs")
+repairs.RepairsFlow = _ConfigFlow
+components.repairs = repairs
+sys.modules["homeassistant.components.repairs"] = repairs
+
 diagnostics = types.ModuleType("homeassistant.components.diagnostics")
 diagnostics.async_redact_data = _async_redact_data
 components.diagnostics = diagnostics
 
 const = types.ModuleType("homeassistant.const")
+const.EVENT_HOMEASSISTANT_CLOSE = "homeassistant_close"
 const.CONF_HOST = "host"
 const.CONF_DEVICE_ID = "device_id"
 const.CONF_DOMAIN = "domain"
 const.CONF_PLATFORM = "platform"
 const.CONF_TYPE = "type"
+const.CONF_ACCESS_TOKEN = "access_token"
 const.CONF_PASSWORD = "password"
 const.CONF_PORT = "port"
 const.CONF_USERNAME = "username"

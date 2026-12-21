@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import KeeneticApiError, KeeneticClient
+from .api import KeeneticApiError, KeeneticAuthError, KeeneticClient
 from .const import FIELD_CONNECTED, FIRMWARE_UPDATE_POLL_S, FIRMWARE_UPDATE_WINDOW_S
 from .coordinator import KeeneticCoordinator
 from .entity import ControllerEntity, MeshEntity
@@ -144,7 +144,7 @@ class _FirmwareUpdate(UpdateEntity):
         self._update_progress = 0
         try:
             self.async_write_ha_state()
-            before = self.installed_version or await self._async_read_installed_version()
+            before = await self._async_read_baseline_version()
             if not before:
                 raise HomeAssistantError(f"Cannot read the installed firmware version from {device}")
             if not await start_update():
@@ -168,6 +168,9 @@ class _FirmwareUpdate(UpdateEntity):
             self._update_progress = None
             self.async_write_ha_state()
 
+    async def _async_read_baseline_version(self) -> str | None:
+        return self.installed_version or await self._async_read_installed_version()
+
     async def _async_wait_for_version(self, before: str) -> str | None:
         """Return the changed version or the last observation at the deadline."""
         deadline = monotonic() + FIRMWARE_UPDATE_WINDOW_S
@@ -182,6 +185,11 @@ class _FirmwareUpdate(UpdateEntity):
                 async with asyncio.timeout(remaining):
                     progress = await self._async_read_update_progress()
                     installed = await self._async_read_installed_version()
+            except KeeneticAuthError as err:
+                # A password session can get an endpoint 401 during reboot
+                # even after successful login. A rejected token cannot recover.
+                if err.status != 401 or self._client._token_rejection_status is not None:
+                    raise HomeAssistantError("Firmware update authentication rejected") from err
             except _REBOOT_WAIT_ERRORS as err:
                 _LOGGER.debug("Firmware reboot poll failed: %s", type(err).__name__)
             if installed and installed != before:
@@ -284,6 +292,15 @@ class KeeneticFirmwareUpdate(ControllerEntity, _FirmwareUpdate):
     async def _async_read_installed_version(self) -> str | None:
         version = await self._client.async_get_current_version_info()
         return version.get("title") or version.get("release")
+
+    async def _async_read_baseline_version(self) -> str | None:
+        """Read the running version: the published one can be 15 minutes old."""
+        try:
+            current = await self._async_read_installed_version()
+        except _REBOOT_WAIT_ERRORS as err:
+            _LOGGER.debug("Reading the version before an update failed: %s", type(err).__name__)
+            current = None
+        return current or self.installed_version
 
     async def _async_read_update_progress(self) -> int | None:
         progress = await self._client.async_get_update_progress()

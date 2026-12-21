@@ -67,7 +67,6 @@ class StageFixtureClient:
         self.port_info = deepcopy(PORT_INFO)
         self.interface_stats = deepcopy(INTERFACE_STATS)
         self._rci_batch_supported: bool | None = False  # bypass prefetch
-        self._hotspot_subpath_winner: str | None = None
         self.prefetch_calls: list[dict] = []
         self.clear_tick_cache_calls = 0
         self.begin_tick_calls = 0
@@ -131,7 +130,7 @@ class StageFixtureClient:
         return deepcopy(self.crypto_maps)
 
     async def async_get_mesh_nodes(
-        self, clients: list[dict[str, Any]] | None = None
+        self, clients: list[dict[str, Any]] | None = None, *, clients_stale: bool = False
     ) -> list[dict[str, Any]]:
         self._record_call("mesh_nodes")
         return deepcopy(self.mesh_nodes)
@@ -298,15 +297,14 @@ async def test_coordinator_fast_only_tick_skips_medium_slow_and_very_slow_calls(
         "ndns",
         "ipsec_status",
         "mesh_nodes",
-        "wifi",
-        "wireguard",
-        "vpn_tunnels",
-        "wan_status",
-        "traffic_stats",
-        "port_info",
-        "interface_stats",
     ):
         assert client.calls.get(skipped, 0) == 0
+    # Throughput, ports, Wi-Fi, VPN and WAN status follow every tick.
+    for every_tick in (
+        "interface_stats", "port_info", "traffic_stats", "wifi", "wireguard",
+        "vpn_tunnels", "wan_status",
+    ):
+        assert client.calls.get(every_tick, 0) == 1, every_tick
     # WAN state (link, address, default route, ping check) is rebuilt every
     # tick from the interfaces read above, at no extra router request.
     assert client.calls["ping_check"] == 1
@@ -598,7 +596,7 @@ async def test_coordinator_wan_counter_reset_clamps_rate_zero() -> None:
     assert data["wan_by_id"]["PPPoE0"]["rx_throughput"] == pytest.approx(0.0)
 
 
-async def test_coordinator_fast_only_tick_preserves_wan_throughput_samples() -> None:
+async def test_coordinator_every_tick_resamples_wan_throughput() -> None:
     client = StageFixtureClient()
     coordinator = _coordinator(client)
     previous = await _updated_data(coordinator)
@@ -613,11 +611,9 @@ async def test_coordinator_fast_only_tick_preserves_wan_throughput_samples() -> 
     data = await _updated_data(coordinator)
 
     wan = data["wan_by_id"][previous["wan_interfaces"][0]["id"]]
-    assert wan["_sample_ts"] == pytest.approx(10.0)
-    assert wan["rx_bytes"] == 1234
-    assert wan["tx_bytes"] == 5678
-    assert wan["rx_throughput"] == pytest.approx(9.0)
-    assert wan["tx_throughput"] == pytest.approx(11.0)
+    assert wan["_sample_ts"] > 10.0
+    assert wan["rx_bytes"] != 1234
+    assert wan["rx_throughput"] != pytest.approx(9.0)
 
 
 async def test_coordinator_refetches_wan_when_interface_state_changes() -> None:
@@ -796,7 +792,6 @@ async def test_coordinator_prefetches_hotspot_root_regardless_of_subpath_winner(
     """
     client = StageFixtureClient()
     client._rci_batch_supported = None
-    client._hotspot_subpath_winner = "show/ip/hotspot/host"
     coordinator = _coordinator(client)
 
     await _updated_data(coordinator)

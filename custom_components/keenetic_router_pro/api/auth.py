@@ -42,7 +42,33 @@ def _consume_auth_exception(task: asyncio.Task[None]) -> None:
         task.exception()
 
 
+def _advertises_tokens(response: aiohttp.ClientResponse) -> bool:
+    """KeeneticOS may send multiple WWW-Authenticate fields."""
+    return response.status == 401 and any(
+        "x-ndw4-interactive" in value.lower()
+        for key, value in response.headers.items()
+        if key.lower() == "www-authenticate"
+    )
+
+
 class _AuthMixin:
+
+    async def async_supports_access_token(self, session: aiohttp.ClientSession) -> bool:
+        """Probe once, reusing the challenge GET when password login already ran."""
+        if self._token_supported is None:
+            try:
+                async with (
+                    asyncio.timeout(self._request_timeout),
+                    await session.get(f"{self._base}/auth", allow_redirects=False) as response,
+                ):
+                    if _is_rci_lockdown(response):
+                        raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE)
+                    if response.status >= 500:
+                        raise KeeneticApiError("Authentication probe failed")
+                    self._token_supported = _advertises_tokens(response)
+            except (TimeoutError, aiohttp.ClientError) as err:
+                raise KeeneticApiError("Authentication probe failed") from err
+        return self._token_supported
 
     async def _async_authenticate(self) -> None:
         """Perform Basic auth against /rci/, like original ha_keenetic."""
@@ -136,6 +162,7 @@ class _AuthMixin:
                     bool(get_resp.headers.get("Set-Cookie")),
                 )
 
+                self._token_supported = _advertises_tokens(get_resp)
                 if _is_rci_lockdown(get_resp):
                     raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE)
                 if get_resp.status == 403:
@@ -273,6 +300,15 @@ class _AuthMixin:
         """Authenticate or share the renewal for a rejected session."""
         if rejected is None and self._authenticated:
             return
+        if self._access_token is not None:
+            # Replacing credentials creates a new client. This one cannot renew a token.
+            if self._token_rejection_status is not None:
+                raise KeeneticAuthError("Access token rejected", status=self._token_rejection_status)
+            self._auth_header = {"X-NDMA-TKN": self._access_token}
+            self._authenticated = True
+            return
+        if self._username is None or self._password is None:
+            raise KeeneticAuthError("Missing credentials")
         async with self._auth_lock:
             if rejected is self._auth_generation:
                 self._authenticated = False
@@ -284,6 +320,44 @@ class _AuthMixin:
             else:
                 task = self._start_auth_task()
         await asyncio.shield(task)
+
+    async def _check_token_response(self, response: aiohttp.ClientResponse) -> None:
+        """A token cannot be renewed with a password or a session cookie."""
+        if _is_rci_lockdown(response):
+            raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE, status=403)
+        if response.status in (401, 403):
+            # KeeneticOS answers an invalid token with 403, the same status as a
+            # refused command, so one cheap read decides which this was.
+            valid = await self._token_probe()
+            if valid is None:
+                raise KeeneticApiError("Router did not confirm the token", status=response.status)
+            if valid:
+                raise KeeneticApiError("Router refused this request", status=response.status)
+            self._authenticated = False
+            self._token_rejection_status = response.status
+            raise KeeneticAuthError("Access token rejected", status=response.status)
+        if 300 <= response.status < 400:
+            raise KeeneticApiError("Refused a redirect with an access token", status=response.status)
+
+    async def _token_probe(self) -> bool | None:
+        """True if the token reads ``show version``, False if refused, None if unknown."""
+        try:
+            async with asyncio.timeout(self._request_timeout):
+                probe = await self._session.request(
+                    "GET",
+                    f"{self._base}/rci/show/version",
+                    headers={"X-NDMA-TKN": self._access_token},
+                    allow_redirects=False,
+                )
+                async with probe:
+                    await probe.read()
+        except (aiohttp.ClientError, TimeoutError):
+            return None
+        if probe.status == 200:
+            return True
+        if probe.status in (401, 403) and not _is_rci_lockdown(probe):
+            return False
+        return None
 
     def _start_auth_task(self) -> asyncio.Task[None]:
         """Join or start the handshake under the auth lock."""

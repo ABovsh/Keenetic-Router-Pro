@@ -1,4 +1,4 @@
-"""Low-level async API client for Keenetic Router Pro integration (Basic Auth to /rci)."""
+"""Low-level async API client for Keenetic Router Pro integration."""
 
 from __future__ import annotations
 

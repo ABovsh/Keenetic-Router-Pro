@@ -182,8 +182,8 @@ class SystemMixin:
         except KeeneticApiError as err:
             if not _firmware_endpoint_missing(err):
                 raise HomeAssistantError("Router did not accept the firmware update command") from err
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise HomeAssistantError("Could not stage the router firmware update") from err
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise HomeAssistantError("Could not stage the router firmware update") from None
 
         try:
             await self._dispatch_firmware_update("system/update", {"confirm": True})
@@ -214,7 +214,10 @@ class SystemMixin:
                     await self._dispatch_firmware_update("parse", f"mws member {member} update start")
                     return True
                 except _FirmwareUpdateRejected:
-                    _LOGGER.debug("MWS rejected the update for node %s, trying direct RCI", label)
+                    _LOGGER.debug("MWS rejected the update for node %s", label)
+
+        if not self._password:
+            raise HomeAssistantError("The controller could not start the mesh node update")
 
         direct_address = normalize_mesh_node_address(node_ip)
         if direct_address is None:
@@ -324,6 +327,12 @@ class SystemMixin:
                 asyncio.timeout(self._request_timeout),
                 await self._session.post(url, json=payload, headers=headers, allow_redirects=False) as response,
             ):
+                if self._access_token is not None:
+                    try:
+                        await self._check_token_response(response)
+                    except KeeneticApiError as err:
+                        # This is a definite refusal, never a lost dispatch reply.
+                        raise HomeAssistantError(str(err)) from err
                 if response.status != 401:
                     await self._check_firmware_response(response)
                     return
@@ -379,6 +388,8 @@ class SystemMixin:
 
         Returns headers dict with session cookie, or None if auth failed.
         """
+        if not self._password:
+            return None
         if port is None:
             port = self._port
 
@@ -492,7 +503,7 @@ class SystemMixin:
                 "stage": data.get("stage"),
                 "eta_seconds": data.get("eta"),
             }
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeeneticAuthError):
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             _LOGGER.debug("firmware progress fetch failed: %s", type(err).__name__)

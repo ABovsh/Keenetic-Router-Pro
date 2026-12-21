@@ -1,6 +1,7 @@
 {
   "domain": "keenetic_router_pro",
   "name": "Keenetic Router Pro",
+  "after_dependencies": ["frontend", "http", "lovelace"],
   "codeowners": ["@abovsh"],
   "config_flow": true,
   "dependencies": [],
@@ -19,5 +20,5 @@
       "manufacturer": "ZyXEL Communications Corp."
     }
   ],
-  "version": "2.1.0"
+  "version": "2.2.0"
 }

@@ -22,17 +22,29 @@
       },
       "connection": {
         "title": "Keenetic Router Pro",
-        "description": "Enter the connection details for the selected mode.",
+        "description": "Enter the router address. Access tokens require SSL and a trusted certificate.",
         "data": {
           "host": "Host",
           "port": "Port",
-          "username": "Username",
-          "password": "Password",
-          "ssl": "Use SSL",
-          "use_challenge_auth": "Use challenge authentication (NDW2; required on the web port of KeeneticOS 5.1.9 and newer)"
+          "ssl": "Use SSL"
         },
         "data_description": {
           "ssl": "When disabled, Home Assistant talks to the router over plaintext HTTP: credentials are sent unencrypted on your network. With SSL on, enter the router's KeenDNS name (for example myrouter.keenetic.pro) as Host, not an IP address: the router presents its certificate only for that name. For a LAN connection, make that name resolve to the router's local address (router static DNS record)."
+        }
+      },
+      "token": {
+        "title": "Access token",
+        "description": "1. In Management → Users and Access, create a user with Web interface permission.\n2. Sign in as that user.\n3. Select Access Tokens → Add token. The token is shown once.\n4. Paste it here.",
+        "data": {
+          "access_token": "Access token"
+        }
+      },
+      "credentials": {
+        "title": "Sign in to the router",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "use_challenge_auth": "Use challenge authentication (NDW2; required on the web port of KeeneticOS 5.1.9 and newer)"
         }
       },
       "select_clients": {
@@ -48,7 +60,11 @@
         "data": {
           "username": "Username",
           "password": "Password",
-          "use_challenge_auth": "Use challenge authentication (NDW2)"
+          "use_challenge_auth": "Use challenge authentication (NDW2)",
+          "access_token": "Access token"
+        },
+        "data_description": {
+          "access_token": "Create a new token in Management → Users and Access → Access Tokens → Add token."
         }
       },
       "reconfigure": {
@@ -67,7 +83,8 @@
           "username": "Username",
           "password": "Password",
           "ssl": "Use SSL",
-          "use_challenge_auth": "Use challenge authentication (NDW2; required on the web port of KeeneticOS 5.1.9 and newer)"
+          "use_challenge_auth": "Use challenge authentication (NDW2; required on the web port of KeeneticOS 5.1.9 and newer)",
+          "access_token": "Access token"
         },
         "data_description": {
           "ssl": "When disabled, Home Assistant talks to the router over plaintext HTTP: credentials are sent unencrypted on your network. With SSL on, enter the router's KeenDNS name (for example myrouter.keenetic.pro) as Host, not an IP address: the router presents its certificate only for that name. For a LAN connection, make that name resolve to the router's local address (router static DNS record)."
@@ -78,6 +95,8 @@
       "invalid_auth": "Invalid authentication credentials",
       "cannot_connect": "Cannot connect to router",
       "unknown": "Unknown error occurred",
+      "token_no_data": "Cannot read router system or interface data. Check the token user's permissions.",
+      "token_requires_https": "Access tokens require HTTPS. Turn on SSL and use the router's HTTPS address and port.",
       "rci_blocked": "The router refuses API access on this address and port. KeeneticOS 5.1.9 closed API port 79, so port forwards to 79 and KeenDNS web-app proxies no longer work. Enter the router web address instead (for example 192.168.1.1, port 80, or the KeenDNS name with SSL) and turn on challenge authentication."
     },
     "abort": {
@@ -178,6 +197,32 @@
     "rci_blocked": {
       "title": "Keenetic router refuses the configured API address",
       "description": "{title} cannot connect: the router at {host} answers every API request with 403 Forbidden. KeeneticOS 5.1.9 closed the unauthenticated API port 79, so a port forward to 79 or a KeenDNS proxy with upstream 127.0.0.1:79 no longer works. Your password is not the problem.\n\nTo fix it:\n1. Open Settings → Devices & services → Keenetic Router Pro → Reconfigure.\n2. Enter the router web address, for example 192.168.1.1 with port 80 (or 443 with SSL).\n3. Turn on Challenge auth and use an account allowed to open the router web interface.\n\nA KeenDNS web-app proxy cannot replace port 79: the router refuses the web interface behind a public proxy. For remote routers use an address reached over VPN, or the router's own KeenDNS name with internet access to the web interface allowed."
+    },
+    "switch_to_token": {
+      "title": "Switch {title} ({host}) to an access token",
+      "fix_flow": {
+        "step": {
+          "token": {
+            "title": "Access token",
+            "description": "1. In Management → Users and Access, create a user with Web interface permission.\n2. Sign in as that user.\n3. Select Access Tokens → Add token. The token is shown once.\n4. Paste it here.",
+            "data": {
+              "access_token": "Access token"
+            }
+          }
+        },
+        "error": {
+          "invalid_auth": "The router rejected the token. Check it or create a new one.",
+          "cannot_connect": "Cannot connect to the router.",
+          "token_no_data": "Cannot read router system or interface data. Check the token user's permissions.",
+          "token_requires_https": "Reconfigure the connection for HTTPS before adding a token.",
+          "rci_blocked": "The router blocks API access at this address.",
+          "wrong_router": "Connect to the same Keenetic router configured in this entry.",
+          "unknown": "Could not check the token. Try again."
+        },
+        "abort": {
+          "entry_changed": "The router entry has changed or was removed."
+        }
+      }
     }
   },
   "device_automation": {

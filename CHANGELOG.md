@@ -8,6 +8,32 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
+## 2.2.0 - 2026-12-22
+
+### ✨ Added
+
+- **Sign in with an access token on KeeneticOS 5.2 or later.** Setup asks for a token over HTTPS; a Repairs item switches an existing router from its saved password. Older routers still use a password.
+- **Dashboard: a Keenetic Internet card.** It shows what your internet runs on and what went wrong, with traffic bars, a 7-day view and lines that open in place.
+- **Monthly traffic for each internet connection.** An uplink's RX Bytes and TX Bytes now keep long-term statistics. VPN tunnels are not counted twice.
+
+### ⚠️ Breaking
+
+- **An SSTP tunnel's Downtime no longer keeps long-term statistics.** New ones start disabled. Existing statistics stay, but Home Assistant may show a notice about them.
+
+### 🔧 Changed
+
+- **Throughput, Wi-Fi, VPN and WAN status update every minute.** They used to update every two minutes.
+
+### 🐛 Fixed
+
+- **Reloading one router no longer breaks the others.** Other entries no longer stop with "Session is closed".
+- **A refused or incomplete router answer no longer looks like a change.** It used to look like an outage, a failover, a lost tunnel, "no update", or a device leaving home.
+- **Connection status no longer reads connected when it is not.** This covers an unplugged cable on a line without a ping check, and a line still waiting for an address.
+- **Throughput, client counts and mesh sensors no longer show made-up values.** A missed reading no longer shows zero, and old mesh data is no longer reported as healthy.
+- **A blocked client stays blocked when the router rejects a new policy.** The selector also stays unknown until the policy list is loaded.
+- **Firmware updates started from Home Assistant no longer finish too early.** Update available stays unknown until the first check succeeds.
+- **The integration icon no longer goes missing.** It now ships with the integration.
+
 ## 2.1.0
 
 ### ✨ New

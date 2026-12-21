@@ -30,7 +30,6 @@ def _client() -> KeeneticClient:
 
 def _latch_boot_answers(client: KeeneticClient) -> None:
     client._hotspot_subpath_skip = {HOTSPOT_RUNTIME_PATH}
-    client._hotspot_subpath_winner = "ip/hotspot/host"
     client._mws_member_supported = False
 
 
@@ -47,7 +46,6 @@ async def test_uptime_drop_resets_latches_set_while_booting() -> None:
     await _system(client, str(CAPABILITY_BOOT_GRACE_S + 5000))
 
     assert client._hotspot_subpath_skip == set()
-    assert client._hotspot_subpath_winner is None
     assert client._mws_member_supported is None
 
 

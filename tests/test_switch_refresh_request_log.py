@@ -129,8 +129,7 @@ async def _warm(batch: bool, family: str, entry):
     return coordinator, session, switch
 
 
-def _confirming_reads(batch: bool, family: str, *, medium: bool = False) -> Counter[Request]:
-    stats = "stats" if medium else "none"
+def _confirming_reads(batch: bool, family: str, *, stats: str = "stats") -> Counter[Request]:
     if family == "wifi":
         return _expected(batch, "mesh request", stats)
     reads = _expected(batch, "fast", stats)
@@ -186,7 +185,7 @@ async def test_switch_confirmation_reads(batch, count, family, keenetic_entry) -
 
     reads = await _tick(coordinator, session)
     _assert_confirmed(coordinator, switch, family, False)
-    assert reads == _confirming_reads(batch, family, medium=count == 8)
+    assert reads == _confirming_reads(batch, family)
 
     coordinator._refresh_count = 11
     profile = "fast without clients" if family == "wifi" else "fast"
@@ -380,7 +379,8 @@ async def test_switch_confirmation_expires_after_three_attempts(failure, keeneti
             session.payloads["show/system"] = {}
             with pytest.raises(UpdateFailed, match="Critical router payload empty"):
                 await _tick(coordinator, session)
-            assert session.take_log() == _confirming_reads(True, "ipsec")
+            # The tick fails on the primary read, before the interface-stat batch.
+            assert session.take_log() == _confirming_reads(True, "ipsec", stats="none")
         else:
             session.hold_path = "/rci/"
             session.entered.clear()

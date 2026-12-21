@@ -25,7 +25,6 @@ def _latch_all(client: KeeneticClient) -> None:
     client._ping_check_supported = True
     client._ndns_supported = False
     client._hotspot_subpath_skip = {"foo", "bar"}
-    client._hotspot_subpath_winner = "foo"
     client._iface_stat_get_only = True
     client._rci_batch_supported = False
 
@@ -41,7 +40,6 @@ def test_reset_capability_caches_restores_defaults() -> None:
     assert client._ping_check_supported is None
     assert client._ndns_supported is None
     assert client._hotspot_subpath_skip == set()
-    assert client._hotspot_subpath_winner is None
     assert client._iface_stat_get_only is None
     assert client._rci_batch_supported is None
 
@@ -90,7 +88,6 @@ async def test_version_change_triggers_reset() -> None:
     assert client._ping_check_supported is None
     assert client._ndns_supported is None
     assert client._hotspot_subpath_skip == set()
-    assert client._hotspot_subpath_winner is None
     assert client._iface_stat_get_only is None
     assert client._rci_batch_supported is None
 

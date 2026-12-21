@@ -27,6 +27,7 @@ class _PrimaryData:
     interfaces: dict[str, Any]
     clients: list[dict[str, Any]]
     clients_stale: bool
+    ip_neighbours: list[dict[str, Any]]
     mesh_nodes: list[dict[str, Any]]
     mesh_nodes_fresh: bool
     host_policies: dict[str, Any]
@@ -190,15 +191,21 @@ def _assemble_snapshot(
         connected_macs = set() if first_tick else online_macs - previous_online
         disconnected_macs = set() if first_tick else previous_online - online_macs
 
-    active_wan = next(
-        (
-            wan_id
-            for wan_id, wan in wan_by_id.items()
-            if isinstance(wan, dict) and wan.get("defaultgw")
-        ),
-        None,
-    )
+    default_wans = [
+        wan_id
+        for wan_id, wan in wan_by_id.items()
+        if isinstance(wan, dict) and wan.get("defaultgw")
+    ]
     previous_wan = previous.get("active_wan")
+    previous_defaults = {
+        wan_id for wan_id, wan in previous.get("wan_by_id", {}).items() if wan.get("defaultgw")
+    }
+    # The order of several default routes says nothing: while the same lines
+    # hold them, nothing has switched.
+    if previous_wan in default_wans and previous_defaults == set(default_wans):
+        active_wan = previous_wan
+    else:
+        active_wan = next(iter(default_wans), None)
     wan_failover = (
         {"from": previous_wan, "to": active_wan}
         if not first_tick and active_wan != previous_wan
@@ -214,6 +221,8 @@ def _assemble_snapshot(
         "vpn_tunnels": links.vpn_tunnels,
         "clients": primary.clients,
         "clients_stale": primary.clients_stale,
+        "clients_known": not primary.clients_stale or previous.get("clients_known", False),
+        "_ip_neighbours": primary.ip_neighbours,
         "clients_by_mac": clients_by_mac,
         "wan_status": links.wan_status,
         "wan_interfaces": wan_interfaces,

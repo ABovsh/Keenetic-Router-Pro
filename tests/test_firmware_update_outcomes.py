@@ -373,3 +373,35 @@ async def test_firmware_task_cancellation_propagates(monkeypatch, target, phase)
     assert len(session.commands) == 1
     assert not session.events
     assert writes[-1][1] is False
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("phase", ["progress", "version", "mesh_clients", "mesh_version"])
+async def test_token_rejection_ends_firmware_confirmation(monkeypatch, phase, status):
+    target = "mesh" if phase.startswith("mesh") else "router"
+    entity, session, clock, writes = make_update(monkeypatch, target, "normal")
+    client = KeeneticClient(TEST_HOST, port=443, ssl=True, access_token="test-token")
+    await client.async_start(session)
+    if phase == "mesh_version":
+        client.async_get_clients = entity._client.async_get_clients
+    entity._client = client
+    request = session.request
+    rejected = []
+
+    async def reject_poll(method, url, **kwargs):
+        if session.dispatched_at is not None and (
+            phase != "version" or url.endswith("/show/version")
+        ):
+            rejected.append(url)
+            return FakeResponse(status)
+        return await request(method, url, **kwargs)
+
+    monkeypatch.setattr(session, "request", reject_poll)
+    with pytest.raises(HomeAssistantError) as error:
+        await entity.async_install(None, False)
+    assert clock.now == FIRMWARE_UPDATE_POLL_S
+    # The poll and the probe that confirms the rejection; no further polls.
+    assert len(rejected) == 2
+    assert rejected[1].endswith("/rci/show/version")
+    assert isinstance(error.value.__cause__, KeeneticAuthError)
+    assert writes[-1][1] is False

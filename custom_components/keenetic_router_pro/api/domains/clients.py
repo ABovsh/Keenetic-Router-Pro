@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 import aiohttp
 
 from ...const import DOMAIN, FIELD_CONNECTED, RCI_HOTSPOT_HOST_PATHS
-from ...utils import is_client_online, normalize_mac
+from ...utils import coerce_bool, is_client_online, normalize_mac
 from ..errors import KeeneticApiError
 from ..helpers import (
     _dict_items,
@@ -21,26 +21,28 @@ from ..helpers import (
 _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.clients")
 
 
+def _permitted_lines(permit: Any) -> List[str]:
+    """Return the lines a connection policy may use, in its order of preference."""
+    rows = [permit] if isinstance(permit, dict) else permit if isinstance(permit, list) else []
+    return [
+        str(row["interface"]) for row in rows
+        if isinstance(row, dict) and row.get("interface")
+        and not coerce_bool(row.get("no")) and coerce_bool(row.get("enabled", True))
+    ]
+
+
 class ClientsMixin:
+    # Lines and balancing of each policy, kept from the last policy read.
+    policy_routes: Dict[str, Dict[str, Any]] = {}
+
     async def async_get_clients(self) -> List[Dict[str, Any]]:
         self._hotspot_read_unsupported = False
-        # Fast path: once we've found a hotspot subpath that returns real
-        # data, latch it and try it first on every subsequent call. This
-        # skips up to 2 wasted round-trips per coordinator tick on routers
-        # whose firmware doesn't expose the canonical first path.
-        winner = getattr(self, "_hotspot_subpath_winner", None)
-        ordered_paths: List[str]
-        if winner and winner not in self._hotspot_subpath_skip:
-            ordered_paths = [winner] + [
-                p for p in RCI_HOTSPOT_HOST_PATHS if p != winner
-            ]
-        else:
-            ordered_paths = list(RCI_HOTSPOT_HOST_PATHS)
-
         last_data: Any = None
         successful_fetch = False
 
-        for subpath in ordered_paths:
+        # The live table always goes first. The saved settings behind it know
+        # no presence, so one empty live answer must not make them preferred.
+        for subpath in RCI_HOTSPOT_HOST_PATHS:
             if subpath in self._hotspot_subpath_skip:
                 continue
             try:
@@ -59,7 +61,6 @@ class ClientsMixin:
             items = _nested_dict_items(data, "hosts", "host", "items")
 
             if items:
-                self._hotspot_subpath_winner = subpath
                 return items
 
         self._hotspot_read_unsupported = not successful_fetch
@@ -181,11 +182,17 @@ class ClientsMixin:
             return {}
 
         policies = {}
+        routes: Dict[str, Dict[str, Any]] = {}
         for policy_id, policy_data in data.items():
             if isinstance(policy_data, dict):
                 desc = policy_data.get("description") or policy_id
                 policies[policy_id] = str(desc)
+                routes[policy_id] = {
+                    "lines": _permitted_lines(policy_data.get("permit")),
+                    "multipath": coerce_bool(policy_data.get("multipath")),
+                }
 
+        self.policy_routes = routes
         return policies
 
     async def async_get_host_policies(self) -> Dict[str, Dict[str, Any]]:
@@ -220,12 +227,16 @@ class ClientsMixin:
 
         return host_policies
 
-    async def async_set_client_policy(self, mac: str, policy: str) -> None:
+    async def async_set_client_policy(
+        self, mac: str, policy: str, *, blocked: bool = False
+    ) -> None:
         """Set connection policy for a client.
 
         Args:
             mac: Client MAC address
             policy: Policy ID (e.g. "Policy0", "Policy1") or "deny"/"default"
+            blocked: The client is blocked now; block it again if the router
+                refuses the policy
         """
         mac_clean = _validate_cli_arg(
             str(mac or "").lower().replace("-", ":"), "MAC address"
@@ -251,7 +262,14 @@ class ClientsMixin:
 
             cmd = f"ip hotspot host {mac_clean} policy {policy}"
             _LOGGER.debug("Setting client policy to %s", policy)
-            await self._rci_parse(cmd)
+            try:
+                await self._rci_parse(cmd)
+            except BaseException:
+                if blocked:
+                    # Access is already restored: without the policy the
+                    # client would be online through the default route.
+                    await self._rci_parse(f"ip hotspot host {mac_clean} deny")
+                raise
 
         await self._rci_parse("system configuration save")
 

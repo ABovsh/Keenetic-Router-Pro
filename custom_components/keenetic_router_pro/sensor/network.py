@@ -15,7 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.const import UnitOfTime, UnitOfInformation, UnitOfDataRate, EntityCategory
 
-from ..const import LINK_STATE_UP, WAN_STATUS_CONNECTED, WAN_STATUS_LINK_UP
+from ..const import LINK_STATE_UP, VPN_INTERFACE_TYPES, WAN_STATUS_CONNECTED, WAN_STATUS_LINK_UP
 from ..const import COUNTER_DEADBAND_BYTES
 from .port import PortSensorMixin
 from ..coordinator import KeeneticCoordinator
@@ -384,9 +384,16 @@ class _WanLinkActiveMixin(LinkActiveMixin):
 class _WanBytesBase(
     _WanLinkActiveMixin, SourceFreshnessMixin, CounterDeadbandMixin, _WanSensorBase
 ):
-    """Shared RX/TX byte counter base."""
+    """Shared RX/TX byte counter base.
+
+    Provider lines keep hourly statistics for monthly traffic (a metered backup
+    line has a quota). Tunnels do not, as for Downtime: their traffic also runs
+    over a provider line.
+    """
     _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_state_class = None
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    # L2TP and PPTP are left out: providers use them for the access line itself.
+    _TUNNEL_TYPES = VPN_INTERFACE_TYPES - {"l2tp", "pptp"}
     _attr_native_unit_of_measurement = UnitOfInformation.BYTES
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     # A counter reset (router reboot) is a move far larger than the band, so
@@ -397,6 +404,14 @@ class _WanBytesBase(
     # native_value reads rx_bytes/tx_bytes — fields the WanEntity base
     # ignores for change-detection. Opt out so counters actually update.
     _FINGERPRINT_IGNORE = frozenset()
+
+    def __init__(
+        self, coordinator: KeeneticCoordinator, entry: ConfigEntry, wan_id: str
+    ) -> None:
+        super().__init__(coordinator, entry, wan_id)
+        wan_type = str((self._wan or {}).get("type") or "").lower()
+        if wan_type in self._TUNNEL_TYPES:
+            self._attr_state_class = None
 
     @property
     def native_value(self) -> int | None:
@@ -707,7 +722,8 @@ class KeeneticWanLinkDowntimeSensor(
     _attr_suggested_unit_of_measurement = UnitOfTime.HOURS
     _attr_suggested_display_precision = 2
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn"})
+    # L2TP and PPTP are left out: providers use them for the access line itself.
+    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn", "sstp"})
 
     def __init__(
         self, coordinator: KeeneticCoordinator, entry: ConfigEntry, wan_id: str

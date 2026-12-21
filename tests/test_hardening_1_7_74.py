@@ -144,6 +144,7 @@ class _FakeListenerCoordinator:
         self.client = client
         self.listeners: list[Any] = []
         self.last_update_success = True
+        self.rci_blocked = False
         self.data = {
             "new_clients": {"aa:bb:cc:dd:ee:ff"},
             "clients_by_mac": {
@@ -169,6 +170,9 @@ class _FakeListenerCoordinator:
 class _FakeStartClient:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
+
+    async def async_supports_access_token(self, session: Any) -> bool:
+        return False
 
     async def async_start(self, session: Any) -> None:
         return None
@@ -227,7 +231,6 @@ async def _async_noop(*args: Any, **kwargs: Any) -> None:
 
 class _AlwaysFailingClient:
     _rci_batch_supported: bool | None = False
-    _hotspot_subpath_winner: str | None = None
     host = TEST_HOST
 
     def begin_tick(self) -> None:

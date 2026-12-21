@@ -120,6 +120,21 @@ def _is_rci_lockdown(resp: Any) -> bool:
     return any(code in detail for code in _RCI_LOCKDOWN_DETAILS)
 
 
+def _inline_error(data: Any) -> str | None:
+    """Return the message of an RCI error delivered inside an HTTP 200 reply.
+
+    The router answers a failed leaf with nothing but status records, e.g.
+    ``{"status": [{"status": "error", "message": "..."}]}``.
+    """
+    if not isinstance(data, dict) or set(data) != {"status"}:
+        return None
+    records = data["status"] if isinstance(data["status"], list) else [data["status"]]
+    for record in records:
+        if isinstance(record, dict) and str(record.get("status")).lower() == "error":
+            return str(record.get("message") or "no details")
+    return None
+
+
 def _is_endpoint_missing(err: BaseException) -> bool:
     """Return True if ``err`` indicates the router did not recognise the RCI endpoint."""
     status = getattr(err, "status", None)

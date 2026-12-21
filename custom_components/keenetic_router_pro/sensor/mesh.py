@@ -11,13 +11,20 @@ from homeassistant.const import EntityCategory
 from ..const import FIELD_CONNECTED, LINK_STATE_DOWN
 from .port import PortSensorMixin
 from ..coordinator import KeeneticCoordinator
-from ..entity import ControllerEntity, DeadbandMixin, MeshEntity, UptimeMixin
+from ..entity import (
+    ControllerEntity,
+    DeadbandMixin,
+    MeshEntity,
+    SourceFreshnessMixin,
+    UptimeMixin,
+)
 from ..utils import coerce_float, coerce_int, coerce_seconds, parse_memory_fraction
 
 
 
-class KeeneticMeshSystemStateSensor(ControllerEntity, SensorEntity):
+class KeeneticMeshSystemStateSensor(SourceFreshnessMixin, ControllerEntity, SensorEntity):
     """Mesh system overall state sensor."""
+    _freshness_key = "mesh_nodes_fresh"
     _attr_has_entity_name = True
     _attr_name = "Mesh System State"
     _attr_icon = "mdi:access-point-network"

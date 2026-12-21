@@ -30,7 +30,8 @@ from custom_components.keenetic_router_pro.update import (
 from tests.test_coordinator_stages import StageFixtureClient, _coordinator, _updated_data
 from tests.test_coordinator_update_flow import FakeKeeneticClient
 
-_INCIDENTAL = ("ndns", "ipsec_status", "policies", "wifi", "wireguard", "current_version")
+# Wi-Fi and VPN are read on every tick, so they are not incidental here.
+_INCIDENTAL = ("ndns", "ipsec_status", "policies", "current_version")
 
 
 async def _warm(client: StageFixtureClient):

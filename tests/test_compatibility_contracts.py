@@ -33,6 +33,8 @@ EXPECTED_COORDINATOR_KEYS = {
     "vpn_tunnels",
     "clients",
     "clients_stale",
+    "clients_known",
+    "_ip_neighbours",
     "clients_by_mac",
     "wan_status",
     "wan_interfaces",

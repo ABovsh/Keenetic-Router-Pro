@@ -156,7 +156,7 @@ def test_successful_setup_clears_lockdown_repair(
 
 
 async def test_setup_form_reports_rci_blocked() -> None:
-    from test_config_flow_user_step import _connection_input, _flow
+    from test_config_flow_user_step import _connection_input, _flow, _submit_password
 
     flow = _flow()
 
@@ -165,7 +165,7 @@ async def test_setup_form_reports_rci_blocked() -> None:
 
     flow._async_connect = blocked
 
-    result = await flow.async_step_connection(_connection_input())
+    result = await _submit_password(flow, _connection_input())
 
     assert result["errors"] == {"base": "rci_blocked"}
 

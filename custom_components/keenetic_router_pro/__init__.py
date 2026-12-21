@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -37,6 +38,7 @@ from .const import (
     EVENT_CLIENT_DISCONNECTED,
     EVENT_NEW_DEVICE,
     EVENT_WAN_FAILOVER,
+    ISSUE_SWITCH_AUTH,
 )
 from .coordinator import KeeneticCoordinator
 from .utils import (
@@ -459,13 +461,19 @@ PLATFORMS: list[str] = [
 
 
 async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
+    from .card import async_setup_card
+    from .card_lines import register_lines_command
     from .client_snapshot import register_snapshot_service
 
     register_snapshot_service(hass)
+    register_lines_command(hass)
+    await async_setup_card(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .card import async_restore_card
+
     data: dict[str, Any] = dict(entry.data)
 
     host: str | None = data.get("host") or data.get("ip")
@@ -480,7 +488,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     username: str | None = data.get("username")
     password: str | None = data.get("password")
-    if not username or not password:
+    token = data.get(CONF_ACCESS_TOKEN)
+    if CONF_ACCESS_TOKEN in data:
+        if not isinstance(token, str) or not token or username is not None or password is not None:
+            raise ConfigEntryNotReady("Invalid token configuration; please reconfigure the integration")
+    elif not username or not password:
         # A stored entry missing credentials is unrecoverable without user
         # action — fail cleanly rather than passing None into the API client.
         raise ConfigEntryNotReady(
@@ -500,6 +512,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             host=host,
             username=username,
             password=password,
+            access_token=token,
             port=port,
             ssl=use_ssl,
             use_challenge_auth=bool(data.get(CONF_USE_CHALLENGE_AUTH, False)),
@@ -522,9 +535,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.parent_device_id = _parent_device_id(hass, entry)
     coordinator.needs_client_data = _needs_client_data(entry)
     coordinator.needs_policies = _needs_policies(entry)
+
+    blocked = False
+
+    @callback
+    def _async_handle_rci_blocked() -> None:
+        """Raise the Repair even when the refusal follows an ordinary outage."""
+        nonlocal blocked
+        blocked = True
+        _async_create_rci_blocked_issue(hass, entry, host)
+
+    coordinator.on_rci_blocked = _async_handle_rci_blocked
     await coordinator.async_config_entry_first_refresh()
     _async_prune_client_entities(hass, entry)
     _async_prune_vpn_switches_shadowed_by_wan(hass, entry, coordinator.data)
+
+    issue_id = f"{ISSUE_SWITCH_AUTH}_{entry.entry_id}"
+    try:
+        offer_token = token is None and await client.async_supports_access_token(session)
+    except KeeneticApiError:
+        # An optional probe must never prevent a working password entry loading.
+        _LOGGER.debug("Access token support could not be checked")
+    else:
+        if offer_token:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_SWITCH_AUTH,
+                translation_placeholders={"title": entry.title, "host": host},
+                data={"entry_id": entry.entry_id},
+            )
+        else:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
     _async_update_insecure_http_issue(hass, entry, host, use_ssl)
     _async_delete_rci_blocked_issue(hass, entry)
@@ -540,11 +585,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     @callback
     def _async_handle_client_events() -> None:
         """Fire new-device, join/leave and WAN-failover events for one tick."""
+        nonlocal blocked
         # HA notifies listeners on the first failed refresh after a success
         # with ``data`` unchanged — re-firing would duplicate EVENT_NEW_DEVICE
         # for devices already reported one tick earlier.
         if not coordinator.last_update_success:
             return
+        if blocked:
+            blocked = False
+            _async_delete_rci_blocked_issue(hass, entry)
         new_clients = coordinator.data.get("new_clients", set())
         clients_by_mac = coordinator.data.get("clients_by_mac", {})
         clients = coordinator.data.get("clients", [])
@@ -640,12 +689,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
 
+    await async_restore_card(hass)
     return True
 
 
 async def async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload the integration after a config entry update."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove what outlives a single router once the last one goes."""
+    from .card import async_unregister_card
+
+    _async_delete_rci_blocked_issue(hass, entry)
+    await async_unregister_card(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -658,6 +716,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not unload_ok:
         return False
 
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_SWITCH_AUTH}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_INSECURE_HTTP}_{entry.entry_id}")
     ir.async_delete_issue(
         hass, DOMAIN, f"{ISSUE_UNSUPPORTED_FEATURES}_{entry.entry_id}"

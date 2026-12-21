@@ -298,6 +298,9 @@ def parse_ipsec_statusall(text: str) -> dict[str, dict[str, Any]]:
             if match.group("rekey"):
                 sa["rekey_in"] = match.group("rekey").strip()
 
+    # A peer that has not identified itself yet is listed under this name.
+    tunnels.pop("(unnamed)", None)
+
     for tunnel in tunnels.values():
         rx_bytes = tx_bytes = rx_packets = tx_packets = 0
         installed = False

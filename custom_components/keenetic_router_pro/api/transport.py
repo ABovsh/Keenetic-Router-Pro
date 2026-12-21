@@ -13,10 +13,12 @@ from ..const import DEFAULT_REQUEST_TIMEOUT, DOMAIN
 from ..utils import mask_identifier
 from .auth import _AuthGeneration
 from .constants import RCI_ROOT, _RCI_PARSE_ERROR_RE
-from .errors import KeeneticApiError, KeeneticAuthError
+from .errors import KeeneticApiError, KeeneticAuthError, KeeneticRciBlockedError
 from .helpers import (
     _extract_command_messages,
+    _inline_error,
     _is_endpoint_missing,
+    _is_rci_lockdown,
     _payload_summary,
     _response_summary,
 )
@@ -34,15 +36,28 @@ class _Transport:
     def __init__(
         self,
         host: str,
-        username: str,
-        password: str,
+        username: str | None = None,
+        password: str | None = None,
         port: int = 100,
         ssl: bool = False,
         request_timeout: int = DEFAULT_REQUEST_TIMEOUT,
         use_challenge_auth: bool = False,
+        *,
+        access_token: str | None = None,
     ) -> None:
         target = normalize_connection_target(host, port, ssl)
 
+        if access_token is not None:
+            if not ssl or not target.ssl:
+                raise KeeneticApiError("Access tokens require HTTPS")
+            if not access_token or not access_token.isprintable() or access_token.strip() != access_token:
+                raise KeeneticAuthError("Invalid access token")
+            if username is not None or password is not None:
+                raise KeeneticApiError("Choose a single authentication method")
+
+        self._access_token = access_token
+        self._token_rejection_status: int | None = None
+        self._token_supported: bool | None = None
         self._host = target.host
         self._username = username
         self._password = password
@@ -61,7 +76,7 @@ class _Transport:
         self._node_auth_headers: dict[tuple[str, int], Dict[str, str]] = {}
 
         # NOTE: __repr__ is overridden below so that any accidental log of
-        # repr(client) / f"{client}" never exposes the password or username.
+        # repr(client) / f"{client}" never exposes credentials.
 
         # Capability caches. None -> unknown, False -> endpoint not on this
         # device/firmware (skip future calls to avoid router-side log spam),
@@ -72,12 +87,12 @@ class _Transport:
         self._mws_members_seen: bool = False
         self._crypto_map_supported: bool | None = None
         self._ping_check_supported: bool | None = None
+        # Consecutive "not found" answers from a ping-check path that worked.
+        self._ping_check_misses: int = 0
         self._ndns_supported: bool | None = None
         # Hotspot host RCI subpaths that have responded "not found" — skip
         # them on subsequent polls so we stop spamming the router log.
         self._hotspot_subpath_skip: set[str] = set()
-        # Latched "winner" hotspot subpath for fast path on the next poll.
-        self._hotspot_subpath_winner: str | None = None
         # Read result survives capability reset during the same refresh tick.
         self._hotspot_read_unsupported: bool = False
         # Latched per-interface stat fetch mode. None -> probe both, True ->
@@ -118,9 +133,9 @@ class _Transport:
         self._mws_member_supported = None
         self._crypto_map_supported = None
         self._ping_check_supported = None
+        self._ping_check_misses = 0
         self._ndns_supported = None
         self._hotspot_subpath_skip = set()
-        self._hotspot_subpath_winner = None
         self._iface_stat_get_only = None
         self._rci_batch_supported = None
 
@@ -133,7 +148,7 @@ class _Transport:
         return self._ssl
 
     def __repr__(self) -> str:
-        """Redacted repr — never expose username/password in logs or tracebacks."""
+        """Redacted repr — never expose credentials in logs or tracebacks."""
         return (
             f"KeeneticClient(host='<redacted>', port={self._port}, "
             f"ssl={self._ssl}, username='<redacted>', password='<redacted>', "
@@ -193,8 +208,11 @@ class _Transport:
                     params=params,
                     json=json,
                     headers=headers,
+                    allow_redirects=self._access_token is None,
                 )
                 async with resp:
+                    if self._access_token is not None:
+                        await self._check_token_response(resp)
                     needs_retry = resp.status == 401
                     if needs_retry:
                         # Auth cookies can expire. Retry once after a fresh
@@ -225,10 +243,17 @@ class _Transport:
                     return await self._handle_response(
                         resp, path, allow_text=allow_text, generation=retry_generation
                     )
-        except asyncio.TimeoutError as err:
-            raise KeeneticApiError(f"Timeout for {path}") from err
+        except asyncio.TimeoutError:
+            raise KeeneticApiError(f"Timeout for {path}") from None
         except aiohttp.ClientError as err:
-            raise KeeneticApiError(f"Connection error: {type(err).__name__}") from err
+            # aiohttp errors can include request_info with the full headers.
+            raise KeeneticApiError(f"Connection error: {type(err).__name__}") from None
+
+    def _redact_token(self, text: str) -> str:
+        """A router or proxy may echo a credential in an unlabelled error."""
+        if self._access_token is None:
+            return text
+        return text.replace(self._access_token, "<redacted>")
 
     async def _handle_response(
         self,
@@ -244,11 +269,15 @@ class _Transport:
             if not await self._invalidate_auth(generation or self._auth_generation):
                 raise KeeneticApiError(f"Superseded session rejected for {path}", status=401)
             raise KeeneticAuthError(
-                f"Authentication rejected for {path}: {_response_summary(text)}"
+                f"Authentication rejected for {path}: {_response_summary(text)}",
+                status=401,
             )
 
+        if _is_rci_lockdown(resp):
+            raise KeeneticRciBlockedError("The router closed this RCI address", status=403)
+
         if resp.status >= 400:
-            text = await resp.text()
+            text = self._redact_token(await resp.text())
             if resp.status == 502:
                 raise KeeneticApiError(
                     "HTTP error 502 for "
@@ -276,7 +305,18 @@ class _Transport:
         *,
         params: Dict[str, Any] | None = None,
     ) -> Any:
-        """GET /rci/<subpath>, served from the tick cache when possible."""
+        """GET /rci/<subpath>, served from the tick cache when possible.
+
+        An error the router puts inside a successful reply is raised: read as
+        data it would look like an empty network, route table or tunnel list.
+        """
+        data = await self._rci_read(subpath, params)
+        if (message := _inline_error(data)) is not None:
+            raise KeeneticApiError(f"RCI error for {subpath}: {_response_summary(self._redact_token(message))}")
+        return data
+
+    async def _rci_read(self, subpath: str, params: Dict[str, Any] | None) -> Any:
+        """Read one leaf from the tick cache, a shared read or the router."""
         if params is None and self._tick_cache is not None:
             cached = self._lookup_tick_cache(subpath)
             if cached is not None:
@@ -363,7 +403,7 @@ class _Transport:
                 None,
             )
             if error_marker:
-                raise KeeneticApiError(error_marker)
+                raise KeeneticApiError(self._redact_token(error_marker))
         return result
 
     async def _async_save_configuration(self, change: str) -> None:
@@ -394,8 +434,10 @@ class _Transport:
 
         This helper is **deliberately conservative**:
 
-        * It returns ``None`` (never raises) on any failure, so callers
-          can transparently fall back to per-call ``_rci_get`` mode.
+        * It returns ``None`` on any failure, so callers can transparently
+          fall back to per-call ``_rci_get`` mode. Only a rejected sign-in is
+          raised: every fallback read would repeat it and use up the router's
+          login attempts.
         * The first failure latches ``_rci_batch_supported = False`` for
           the rest of the session, so a router that doesn't support the
           composite endpoint isn't probed every coordinator tick.
@@ -418,6 +460,12 @@ class _Transport:
         except asyncio.CancelledError:
             raise
         except KeeneticApiError as err:
+            # A token rejection is final. A password session may still
+            # work on individual endpoints after a batch-only 401.
+            if isinstance(err, KeeneticAuthError) and (
+                self._access_token is not None or err.status is None
+            ):
+                raise
             _LOGGER.debug(
                 "RCI batch POST failed: %s", err
             )

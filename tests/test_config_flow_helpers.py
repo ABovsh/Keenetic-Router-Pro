@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from test_config_flow_user_step import _submit_password
 from conftest import TEST_HOST, TEST_PASSWORD, TEST_USERNAME
 
 import asyncio
@@ -198,7 +199,7 @@ def test_connection_step_uses_discovered_host_and_creates_entry_when_payload_fet
 
     flow._async_connect = connect
     result = asyncio.run(
-        KeeneticRouterProConfigFlow.async_step_connection(
+        _submit_password(
             flow,
             {
                 CONF_HOST: TEST_HOST,
@@ -239,7 +240,7 @@ def test_connection_step_surfaces_auth_errors_from_optional_client_fetch() -> No
 
     flow._async_connect = connect
     result = asyncio.run(
-        KeeneticRouterProConfigFlow.async_step_connection(
+        _submit_password(
             flow,
             {
                 CONF_HOST: TEST_HOST,

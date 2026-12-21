@@ -130,26 +130,24 @@ def test_request_full_refresh_forces_tier_gated_fetches_on_next_tick() -> None:
 
     first = asyncio.run(coordinator._async_update_data())
 
-    # Baseline: a plain fast tick keeps the cached medium/slow snapshots.
-    coordinator.data = {**first, "wifi": [{"stale": True}], "mesh_nodes": ["stale"]}
+    # Baseline: a plain fast tick keeps the cached slow snapshots.
+    coordinator.data = {**first, "mesh_nodes": ["stale"]}
     coordinator._refresh_count = 1  # 1 % 2 and 1 % 3 are both non-zero
     second = asyncio.run(coordinator._async_update_data())
-    assert second["wifi"] == [{"stale": True}]
     assert second["mesh_nodes"] == ["stale"]
 
     # With the one-shot request armed, the same fast tick refetches them.
-    coordinator.data = {**second, "wifi": [{"stale": True}], "mesh_nodes": ["stale"]}
+    coordinator.data = {**second, "mesh_nodes": ["stale"]}
     coordinator._refresh_count = 5
     coordinator.request_full_refresh()
     third = asyncio.run(coordinator._async_update_data())
-    assert third["wifi"] == [{"id": "WifiMaster0/AccessPoint0", "ssid": "Main"}]
     assert third["mesh_nodes"] != ["stale"]
 
     # One-shot: the next fast tick caches again.
-    coordinator.data = {**third, "wifi": [{"stale": True}]}
+    coordinator.data = {**third, "mesh_nodes": ["stale"]}
     coordinator._refresh_count = 7
     fourth = asyncio.run(coordinator._async_update_data())
-    assert fourth["wifi"] == [{"stale": True}]
+    assert fourth["mesh_nodes"] == ["stale"]
 
 
 def test_pending_full_refresh_survives_a_failing_tick() -> None:

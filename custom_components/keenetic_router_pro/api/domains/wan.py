@@ -17,7 +17,7 @@ from ...const import (
     WAN_STATUS_DOWN,
     WAN_STATUS_LINK_UP,
 )
-from ...utils import coerce_bool
+from ...utils import coerce_bool, usable_ip
 from ..errors import KeeneticApiError
 from ..helpers import _dict_items, _is_endpoint_missing, _normalize_interfaces, iface_label
 from ..parsers.wan import (
@@ -28,6 +28,9 @@ from ..parsers.wan import (
 )
 
 _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.wan")
+
+# "Not found" answers to read as a gap before ping check counts as removed.
+_PING_CHECK_MISSES = 3
 
 
 class WanMixin:
@@ -51,7 +54,8 @@ class WanMixin:
         def _build_result(
             iface: Dict[str, Any], wan_type: str
         ) -> Dict[str, Any]:
-            wan_ip = extract_wan_ip(iface, prefer_global_address=True)
+            # A line still waiting for its lease reports a placeholder.
+            wan_ip = usable_ip(extract_wan_ip(iface, prefer_global_address=True))
             link_state = str(iface.get("state") or "").lower()
             if link_state == LINK_STATE_UP:
                 status = WAN_STATUS_CONNECTED if wan_ip else WAN_STATUS_LINK_UP
@@ -303,12 +307,22 @@ class WanMixin:
         except asyncio.CancelledError:
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
-            if _is_endpoint_missing(err):
+            missing = _is_endpoint_missing(err)
+            if missing:
+                self._ping_check_misses += 1
+                # A path that worked may be gone for a moment; only a lasting
+                # absence means that the router stopped checking its lines.
+                missing = (
+                    self._ping_check_supported is None
+                    or self._ping_check_misses > _PING_CHECK_MISSES
+                )
+            if missing:
                 self._ping_check_supported = False
             elif raise_on_failure:
                 raise
             _LOGGER.debug("show/ping-check unavailable: %s", err)
             return {}
+        self._ping_check_misses = 0
         invalid = "Invalid show/ping-check payload"
         if not isinstance(data, dict) or (data and "pingcheck" not in data):
             if raise_on_failure:

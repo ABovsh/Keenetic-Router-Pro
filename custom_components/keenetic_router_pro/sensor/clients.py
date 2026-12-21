@@ -9,7 +9,12 @@ from homeassistant.config_entries import ConfigEntry
 
 from ..const import FIELD_CONNECTED
 from ..coordinator import KeeneticCoordinator
-from ..entity import ControllerEntity
+from ..entity import ControllerEntity, SourceFreshnessMixin
+
+
+def _clients_known(data: dict[str, Any]) -> bool:
+    """Return False until the router has listed its clients at least once."""
+    return data.get("clients_known", True)
 
 
 class KeeneticConnectedClientsSensor(ControllerEntity, SensorEntity):
@@ -28,12 +33,16 @@ class KeeneticConnectedClientsSensor(ControllerEntity, SensorEntity):
         return f"{self._entry_id}_connected_clients_v2"
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
+        if not _clients_known(self.coordinator.data):
+            return None
         stats = self.coordinator.data.get("client_stats", {})
         return stats.get(FIELD_CONNECTED, 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        if not _clients_known(self.coordinator.data):
+            return None
         stats = self.coordinator.data.get("client_stats", {})
         return {
             "total": stats.get("total", 0),
@@ -41,8 +50,13 @@ class KeeneticConnectedClientsSensor(ControllerEntity, SensorEntity):
         }
 
 
-class KeeneticRouterClientsSensor(ControllerEntity, SensorEntity):
-    """Clients directly connected to main router sensor."""
+class KeeneticRouterClientsSensor(SourceFreshnessMixin, ControllerEntity, SensorEntity):
+    """Clients directly connected to main router sensor.
+
+    The count is what remains without the extenders' clients, so it is
+    unavailable while their number is out of date.
+    """
+    _freshness_key = "mesh_nodes_fresh"
     _attr_has_entity_name = True
     _attr_translation_key = "router_clients"
     _attr_icon = "mdi:devices"
@@ -64,7 +78,9 @@ class KeeneticRouterClientsSensor(ControllerEntity, SensorEntity):
         return 0
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
+        if not _clients_known(self.coordinator.data):
+            return None
         stats = self.coordinator.data.get("client_stats", {})
         return max(stats.get(FIELD_CONNECTED, 0) - self._mesh_associations(), 0)
 

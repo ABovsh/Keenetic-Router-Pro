@@ -301,6 +301,9 @@ def test_controller_update_client_error_is_home_assistant_error() -> None:
     """Unexpected controller update errors are wrapped for HA services."""
 
     class Client:
+        async def async_get_current_version_info(self) -> dict[str, Any]:
+            return {"title": "4.2.0"}
+
         async def async_start_firmware_update(self) -> bool:
             raise RuntimeError("boom")
 

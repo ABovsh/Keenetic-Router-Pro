@@ -44,7 +44,7 @@ def test_public_version_surfaces_match() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
     assert f"badge/version-{version}-blue" in readme
-    assert re.search(rf"^## {re.escape(version)}(?:\\s|$)", changelog, re.MULTILINE)
+    assert re.search(rf"^## {re.escape(version)}(?: - \d{{4}}-\d{{2}}-\d{{2}})?$", changelog, re.MULTILINE)
 
 
 def test_readme_uses_real_sonarcloud_badges() -> None:

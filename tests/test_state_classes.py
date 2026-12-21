@@ -21,16 +21,23 @@ from custom_components.keenetic_router_pro.sensor.clients import (
     KeeneticRouterClientsSensor,
 )
 from custom_components.keenetic_router_pro.sensor.mesh import KeeneticMeshClientsSensor
-from custom_components.keenetic_router_pro.sensor.network import KeeneticWanLinkDowntimeSensor
+from custom_components.keenetic_router_pro.sensor.network import (
+    KeeneticWanLinkDowntimeSensor,
+    KeeneticWanRxBytesSensor,
+    KeeneticWanTxBytesSensor,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "custom_components" / "keenetic_router_pro"
 
 
-def test_only_downtime_families_opt_into_statistics() -> None:
-    """Optional sensor creation must not bypass the reliability-only budget."""
+def test_only_downtime_and_provider_traffic_opt_into_statistics() -> None:
+    """Optional sensor creation must not bypass the statistics budget."""
     from homeassistant.components.sensor import SensorEntity
 
-    keep = {"KeeneticWanDowntimeSensor", "KeeneticWanLinkDowntimeSensor"}
+    keep = {
+        "KeeneticWanDowntimeSensor", "KeeneticWanLinkDowntimeSensor",
+        "KeeneticWanRxBytesSensor", "KeeneticWanTxBytesSensor",
+    }
     offenders = []
     for path in (ROOT / "sensor").glob("*.py"):
         if path.stem == "__init__":
@@ -52,12 +59,12 @@ def test_only_downtime_families_opt_into_statistics() -> None:
     assert not offenders, f"Unexpected statistics streams: {sorted(offenders)}"
 
 
-@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "WireGuard", "OpenVPN"])
+@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "L2TP", "WireGuard", "OpenVPN", "SSTP"])
 def test_only_provider_downtime_keeps_statistics(wan_type: str) -> None:
     coordinator = SimpleNamespace(data={"wan_interfaces": [{"id": "ISP", "type": wan_type}]})
     entry = SimpleNamespace(entry_id="entry", title="Router")
     sensor = KeeneticWanLinkDowntimeSensor(coordinator, entry, "ISP")
-    expected = None if wan_type in ("WireGuard", "OpenVPN") else SensorStateClass.TOTAL_INCREASING
+    expected = None if wan_type in ("WireGuard", "OpenVPN", "SSTP") else SensorStateClass.TOTAL_INCREASING
     assert sensor._attr_state_class == expected
     assert sensor.unique_id == "entry_wan_ISP_downtime"
     assert sensor.native_value == 0
@@ -200,3 +207,17 @@ def test_client_last_seen_sensor_is_a_timestamp(
 
     assert assignments.get("_attr_device_class") == "SensorDeviceClass.TIMESTAMP"
     assert "_attr_state_class" not in assignments
+
+
+@pytest.mark.parametrize("sensor_cls", [KeeneticWanRxBytesSensor, KeeneticWanTxBytesSensor])
+@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "L2TP", "UsbLte", "WireGuard", "OpenVPN", "SSTP", "ZeroTier"])
+def test_provider_traffic_keeps_monthly_statistics(sensor_cls, wan_type: str) -> None:
+    """Monthly traffic per provider (a metered backup line) needs hourly statistics.
+
+    Tunnels are left out, as for Downtime: their traffic also runs over a provider.
+    """
+    coordinator = SimpleNamespace(data={"wan_interfaces": [{"id": "ISP", "type": wan_type}]})
+    entry = SimpleNamespace(entry_id="entry", title="Router")
+    sensor = sensor_cls(coordinator, entry, "ISP")
+    expected = None if wan_type in ("WireGuard", "OpenVPN", "SSTP", "ZeroTier") else SensorStateClass.TOTAL_INCREASING
+    assert sensor._attr_state_class == expected

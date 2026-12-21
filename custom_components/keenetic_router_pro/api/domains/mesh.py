@@ -10,7 +10,7 @@ import aiohttp
 
 from ...const import DOMAIN, FIELD_CONNECTED, LINK_STATE_DOWN, LINK_STATE_UP
 from ...utils import coerce_bool
-from ..errors import KeeneticApiError
+from ..errors import KeeneticApiError, KeeneticAuthError
 from ..helpers import (
     _dict_items,
     _is_endpoint_missing,
@@ -24,18 +24,20 @@ _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.mesh")
 
 class MeshMixin:
     async def async_get_mesh_nodes(
-        self, clients: List[Dict[str, Any]] | None = None
+        self, clients: List[Dict[str, Any]] | None = None, *, clients_stale: bool = False
     ) -> List[Dict[str, Any]]:
         """Return mesh members, using the client list as a fallback.
 
         Query the MWS controller only when the client list contains extenders.
         Cache a missing endpoint to avoid repeated errors in the router log.
+        With ``clients_stale`` the list comes from an earlier poll: it still
+        tells that there are extenders, but nothing about their state now.
         """
         nodes: List[Dict[str, Any]] = []
 
         try:
             fallback_nodes = await self._get_mesh_nodes_from_clients(clients=clients)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeeneticAuthError):
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             _LOGGER.debug("mesh fallback from clients failed: %s", err)
@@ -45,7 +47,7 @@ class MeshMixin:
             return nodes
 
         if self._mws_member_supported is False:
-            return fallback_nodes
+            return self._mesh_fallback(fallback_nodes, clients_stale)
 
         try:
             data = await self._rci_get("show/mws/member")
@@ -53,13 +55,13 @@ class MeshMixin:
             self._mws_member_supported = True
 
             if not data:
-                return self._mesh_fallback(fallback_nodes)
+                return self._mesh_fallback(fallback_nodes, clients_stale)
 
             members = _nested_dict_items(data, "member", "members", "mws")
             if not members and isinstance(data, list):
                 members = _dict_items(data)
             if not members:
-                return self._mesh_fallback(fallback_nodes)
+                return self._mesh_fallback(fallback_nodes, clients_stale)
 
             for member in members:
                 cid = member.get("cid")
@@ -132,9 +134,9 @@ class MeshMixin:
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             # "not found" durumunda tekrar denemeyip cache'leyelim
-            if _is_endpoint_missing(err):
+            if _is_endpoint_missing(err) and not self._mws_members_seen:
                 self._mws_member_supported = False
-                return fallback_nodes
+                return self._mesh_fallback(fallback_nodes, clients_stale)
 
             # Transient failure (timeout/5xx while the controller is busy):
             # do NOT return the MAC-keyed fallback — that would flip every
@@ -147,10 +149,10 @@ class MeshMixin:
         if nodes:
             self._mws_members_seen = True
             return nodes
-        return self._mesh_fallback(fallback_nodes)
+        return self._mesh_fallback(fallback_nodes, clients_stale)
 
     def _mesh_fallback(
-        self, fallback_nodes: List[Dict[str, Any]]
+        self, fallback_nodes: List[Dict[str, Any]], clients_stale: bool
     ) -> List[Dict[str, Any]]:
         """Return the hotspot-derived nodes, unless CID members were seen.
 
@@ -162,6 +164,8 @@ class MeshMixin:
         """
         if getattr(self, "_mws_members_seen", False):
             raise KeeneticApiError("MWS controller returned no members")
+        if clients_stale:
+            raise KeeneticApiError("No current client list to read mesh nodes from")
         return fallback_nodes
 
     async def _get_mesh_nodes_from_clients(

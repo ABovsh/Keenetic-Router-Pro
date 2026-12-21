@@ -47,6 +47,11 @@ def _stamp_ping_check(wan: dict[str, Any], pc: dict[str, Any] | None) -> None:
         wan["internet_access_source"] = "heuristic"
 
 
+# The only part of a line that a ping-check gap makes uncertain. Route, role
+# and address come from the same poll and stay current.
+_VERDICT_KEYS = ("internet_access", "internet_access_source", "ping_check")
+
+
 def resolve_wan_observations(
     wan_by_id: dict[str, dict[str, Any]],
     previous: dict[str, Any],
@@ -54,7 +59,7 @@ def resolve_wan_observations(
     ping_check_failed: bool,
     interfaces_fresh: bool,
 ) -> dict[str, Any]:
-    """Resolve current evidence and carry the last complete Connected views."""
+    """Resolve current evidence and carry the last internet verdicts."""
     previous_wans = previous.get("wan_by_id", {})
     previous_gaps = previous.get("_wan_ping_check_gaps", {})
     unmonitored = (
@@ -71,22 +76,22 @@ def resolve_wan_observations(
             unmonitored.add(wan_id)
 
         fresh = interfaces_fresh
-        if wan_id not in unmonitored:
-            if interfaces_fresh and not wan_link_is_up(wan):
-                wan["internet_access"] = False
-                if ping_check_failed or passing is not False:
-                    _stamp_ping_check(wan, None)
-            elif ping_check_failed or passing is None:
-                fresh = False
-                wan["internet_access"] = None
-                prior_gap = previous_gaps.get(wan_id, {})
-                held = prior_gap.get("wan", previous_wans.get(wan_id))
-                gaps[wan_id] = {
-                    "attempts": min(
-                        prior_gap.get("attempts", 0) + 1, OPTIONAL_FETCH_GRACE_ATTEMPTS + 1
-                    ),
-                    "wan": held if held and held.get("internet_access") is not None else None,
-                }
+        if interfaces_fresh and not wan_link_is_up(wan):
+            wan["internet_access"] = False
+            if wan_id not in unmonitored and (ping_check_failed or passing is not False):
+                _stamp_ping_check(wan, None)
+        elif wan_id not in unmonitored and (ping_check_failed or passing is None):
+            fresh = False
+            wan["internet_access"] = None
+            prior_gap = previous_gaps.get(wan_id, {})
+            held = prior_gap.get("verdict", previous_wans.get(wan_id)) or {}
+            gaps[wan_id] = {
+                "attempts": min(
+                    prior_gap.get("attempts", 0) + 1, OPTIONAL_FETCH_GRACE_ATTEMPTS + 1
+                ),
+                "verdict": {key: held.get(key) for key in _VERDICT_KEYS}
+                if held.get("internet_access") is not None else None,
+            }
         fresh_by_id[wan_id] = fresh
 
     eligible = [wan_id for wan_id, wan in wan_by_id.items() if wan.get("enabled") is not False]
@@ -116,6 +121,8 @@ _WAN_SAMPLE_KEYS = (
     "stats_interface",
     "stats_timestamp",
     "_sample_ts",
+    "_rx_bytes_base",
+    "_tx_bytes_base",
     "rx_throughput",
     "tx_throughput",
 )
@@ -150,6 +157,28 @@ def carry_wan_samples(
     return ordered, {
         w.get("id"): w for w in ordered if isinstance(w, dict) and w.get("id")
     }
+
+
+def _rate_from_last_sample(
+    wan: dict[str, Any], prev: dict[str, Any], key: str, now_ts: float
+) -> float | None:
+    """Return the byte rate since the last readable counter.
+
+    A poll may omit one interface while its siblings are readable. The last
+    counter then stays as the baseline: a missing one is not an idle line.
+    """
+    if not prev.get("_sample_ts"):
+        base = None
+    elif prev.get(key) is not None:
+        base = (prev[key], float(prev["_sample_ts"]))
+    else:
+        base = prev.get(f"_{key}_base")
+    if wan[key] is None:
+        wan[f"_{key}_base"] = base
+        return None
+    if base is None:
+        return None if prev.get("_sample_ts") else 0.0
+    return counter_rate_bytes_per_second(wan[key], base[0], now_ts - base[1])
 
 
 def enrich_wan_interfaces(
@@ -216,29 +245,9 @@ def enrich_wan_interfaces(
         # Pending checks and link evidence are resolved together after enrichment.
         _stamp_ping_check(wan, ping_check_status.get(wan_id))
 
-        prev = prev_wan_by_id.get(wan_id)
-        if prev and prev.get("_sample_ts"):
-            dt = now_ts - float(prev.get("_sample_ts") or 0)
-            wan["rx_throughput"] = counter_rate_bytes_per_second(
-                rx_bytes,
-                prev.get("rx_bytes"),
-                dt,
-            )
-            wan["tx_throughput"] = counter_rate_bytes_per_second(
-                tx_bytes,
-                prev.get("tx_bytes"),
-                dt,
-            )
-        else:
-            wan["rx_throughput"] = 0.0
-            wan["tx_throughput"] = 0.0
-
-        # A partial aggregate may omit one interface while its siblings are
-        # readable. Missing counters cannot establish an idle (zero) rate.
-        if rx_bytes is None:
-            wan["rx_throughput"] = None
-        if tx_bytes is None:
-            wan["tx_throughput"] = None
+        prev = prev_wan_by_id.get(wan_id) or {}
+        wan["rx_throughput"] = _rate_from_last_sample(wan, prev, "rx_bytes", now_ts)
+        wan["tx_throughput"] = _rate_from_last_sample(wan, prev, "tx_bytes", now_ts)
 
     ordered = order_wan_interfaces(wan_interfaces)
     wan_by_id = {

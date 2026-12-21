@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..utils import is_client_online, normalize_mac, usable_ip
+from ..utils import coerce_bool, is_client_online, normalize_mac, usable_ip
 
 
 def dict_or_empty(value: Any) -> dict[str, Any]:
@@ -17,6 +17,13 @@ def list_or_empty(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _neighbour_for(rows: list[dict[str, Any]], ip: Any = None) -> dict[str, Any]:
+    """Pick the address record that describes a client with several of them."""
+    matching = [row for row in rows if ip and row.get("address") == ip]
+    live = [row for row in rows if not coerce_bool(row.get("expired"))]
+    return (matching or live or rows)[-1]
+
+
 def merge_clients_with_neighbours(
     clients: list[dict[str, Any]],
     neighbours: list[dict[str, Any]],
@@ -26,11 +33,10 @@ def merge_clients_with_neighbours(
         # Firmware shape drift (dict instead of list) must not silently
         # poison the merge — treat it as "no neighbour data".
         neighbours = []
-    neighbours_by_mac = {
-        normalize_mac(neighbour.get("mac")): neighbour
-        for neighbour in neighbours
-        if isinstance(neighbour, dict) and neighbour.get("mac")
-    }
+    neighbours_by_mac: dict[str, list[dict[str, Any]]] = {}
+    for row in neighbours:
+        if isinstance(row, dict) and row.get("mac"):
+            neighbours_by_mac.setdefault(normalize_mac(row["mac"]), []).append(row)
     merged: list[dict[str, Any]] = []
     seen_macs: set[str] = set()
 
@@ -42,11 +48,11 @@ def merge_clients_with_neighbours(
             merged.append(client)
             continue
         seen_macs.add(mac)
-        neighbour = neighbours_by_mac.get(mac)
-        if not neighbour:
+        if mac not in neighbours_by_mac:
             merged.append(client)
             continue
 
+        neighbour = _neighbour_for(neighbours_by_mac[mac], usable_ip(client.get("ip")))
         item = dict(client)
         item["neighbour"] = neighbour
         if (
@@ -72,9 +78,10 @@ def merge_clients_with_neighbours(
         item["neighbour-leasetime"] = neighbour.get("leasetime")
         merged.append(item)
 
-    for mac, neighbour in neighbours_by_mac.items():
+    for mac, rows in neighbours_by_mac.items():
         if mac in seen_macs:
             continue
+        neighbour = _neighbour_for(rows)
         merged.append(
             {
                 "mac": mac,

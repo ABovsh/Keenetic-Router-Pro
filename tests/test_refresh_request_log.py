@@ -264,45 +264,46 @@ _STATS = {
     ),
 }
 
+# Interface stats (throughput) are read on every tick since 2026-12-21.
 _CADENCE = (
     (0, "startup", "startup"),
-    (1, "fast", "none"),
+    (1, "fast", "stats"),
     (2, "fast", "stats"),
-    (3, "slow", "none"),
+    (3, "slow", "stats"),
     (4, "fast", "stats"),
-    (5, "fast", "none"),
+    (5, "fast", "stats"),
     (6, "slow", "stats"),
-    (7, "fast", "none"),
+    (7, "fast", "stats"),
     (8, "fast", "stats"),
-    (9, "slow", "none"),
+    (9, "slow", "stats"),
     (10, "fast", "stats"),
-    (11, "fast", "none"),
+    (11, "fast", "stats"),
     (12, "slow", "stats"),
-    (13, "fast", "none"),
+    (13, "fast", "stats"),
     (14, "fast", "stats"),
-    (15, "very slow", "none"),
+    (15, "very slow", "stats"),
     (16, "fast", "stats"),
-    (17, "fast", "none"),
+    (17, "fast", "stats"),
     (18, "slow", "stats"),
-    (19, "fast", "none"),
+    (19, "fast", "stats"),
     (20, "fast", "stats"),
-    (21, "slow", "none"),
+    (21, "slow", "stats"),
     (22, "fast", "stats"),
-    (23, "fast", "none"),
+    (23, "fast", "stats"),
     (24, "slow", "stats"),
-    (25, "fast", "none"),
+    (25, "fast", "stats"),
     (26, "fast", "stats"),
-    (27, "slow", "none"),
+    (27, "slow", "stats"),
     (28, "fast", "stats"),
-    (29, "fast", "none"),
+    (29, "fast", "stats"),
     (30, "very slow", "stats"),
-    (1439, "fast", "none"),
+    (1439, "fast", "stats"),
     (1440, "very slow with update check", "stats"),
-    (1441, "fast", "none"),
+    (1441, "fast", "stats"),
 )
 
 
-def _expected(batch: bool, primary: str, stats: str = "none") -> Counter[Request]:
+def _expected(batch: bool, primary: str, stats: str = "stats") -> Counter[Request]:
     children, extra_gets, standalone = _PRIMARY[primary]
     batch_stats, standalone_stats = _STATS[stats]
     if batch:
@@ -374,10 +375,10 @@ async def test_ipsec_capability_latches_off(batch: bool) -> None:
 
 
 _SCOPES = (
-    ("request_host_policies_refresh", "host-policy request", "none"),
+    ("request_host_policies_refresh", "host-policy request", "stats"),
     ("request_full_refresh", "very slow", "stats"),
-    ("request_mesh_refresh", "mesh request", "none"),
-    ("request_update_check", "update-check request", "none"),
+    ("request_mesh_refresh", "mesh request", "stats"),
+    ("request_update_check", "update-check request", "stats"),
 )
 
 
@@ -414,7 +415,8 @@ async def test_scope_survives_failed_critical_tick(
     session.payloads["show/system"] = {}
     with pytest.raises(UpdateFailed, match="Critical router payload empty"):
         await _tick(coordinator, session)
-    assert session.take_log() == _expected(batch, profile)
+    # The tick fails on the primary read, before the interface-stat batch.
+    assert session.take_log() == _expected(batch, profile, "none")
     assert coordinator.data is previous
     assert coordinator._refresh_count == 7
 
@@ -437,7 +439,7 @@ async def test_scope_survives_cancelled_tick(
     if batch:
         in_flight = Counter([_batch(*_PRIMARY[profile][0])])
     else:
-        in_flight = _expected(False, profile) - Counter(_GET_MESH)
+        in_flight = _expected(False, profile, "none") - Counter(_GET_MESH)
     async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
         running = tasks.create_task(_tick(coordinator, session))
         await session.entered.wait()
