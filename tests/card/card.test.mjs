@@ -350,3 +350,58 @@ test("only the last 24 hours and the lines on the card count", () => {
   const hidden = view({ lines: [FIBRE, { ...LTE, state: "off", attributes: PING, past: [[1500, "on"], [30, "off"]] }] }, { config: { hide: ["binary_sensor.home_line2"] } });
   assert.equal(hidden.status, "Online");
 });
+
+test("a router that Home Assistant has not loaded is not called incomplete", () => {
+  const m = view({ observation: "unavailable", lines: [{ ...FIBRE, state: "unavailable" }] });
+  assert.deepEqual([m.status, m.say], ["No data", "Home Assistant is not connected to the router."]);
+  assert.equal(view({ observation: "delayed" }).say, "The last answer from the router was incomplete.");
+});
+
+test("a VPN row opens something even when the default route sensor is disabled", () => {
+  const hass = home({ lines: [FIBRE] });
+  delete hass.entities["sensor.home_route"];
+  const m = model(discover(hass, {}), hass, { extras: { lines: {}, tunnels: [{ id: "OpenVPN0", name: "Parents", type: "OpenVPN", up: true }] }, now: NOW });
+  assert.equal(m.vpn[0].id, "sensor.home_observation");
+});
+
+test("changing the router while its data loads never shows or keeps the other router's data", async () => {
+  const defined = {};
+  const node = () => ({ classList: { toggle() {} }, querySelectorAll: () => [], innerHTML: "" });
+  globalThis.HTMLElement = class {
+    isConnected = true;
+    attachShadow() {
+      const card = node();
+      this.shadowRoot = { set innerHTML(_) {}, querySelector: () => card, addEventListener() {}, activeElement: null };
+      return this.shadowRoot;
+    }
+  };
+  globalThis.customElements = { get: (name) => defined[name], define: (name, type) => { defined[name] = type; } };
+  try {
+    await import("../../custom_components/keenetic_router_pro/frontend/keenetic-router-pro-card.js?element");
+  } finally {
+    delete globalThis.HTMLElement;
+    delete globalThis.customElements;
+  }
+  const [a, b] = [home({ key: "flat", name: "Flat" }), home({ key: "home", name: "Home" })];
+  const waiting = [];
+  const hass = { ...a, entities: { ...a.entities, ...b.entities }, devices: { ...a.devices, ...b.devices }, states: { ...a.states, ...b.states },
+    callWS: (message) => new Promise((resolve) => { waiting.push([message, resolve]); }) };
+  const settle = () => new Promise((resolve) => { setTimeout(resolve); });
+  const answer = async () => {
+    for (const [message, resolve] of waiting.splice(0)) {
+      resolve(message.entry_id ? { owner: message.entry_id, lines: {}, tunnels: [] }
+        : Object.fromEntries(message.entity_ids.map((id) => [id, []])));
+    }
+    await settle();
+  };
+  const card = new defined["keenetic-internet-card"]();
+  card.setConfig({ router: "flat" });
+  card.hass = hass;
+  card.setConfig({ router: "home" });
+  await answer();
+  assert.notEqual(card._extras?.owner, "ENTRYFLAT");
+  await answer();
+  assert.equal(card._extras?.owner, "ENTRYHOME");
+  assert.ok(Object.keys(card._history ?? {}).includes("sensor.home_route"));
+  assert.ok(!Object.keys(card._history).some((id) => id.includes("flat")));
+});

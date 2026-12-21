@@ -396,7 +396,7 @@ export function model(router, hass, { config = {}, extras = null, history = null
   });
   for (const t of extras?.tunnels ?? []) {
     const state = { true: "Connected", false: "No answer", null: "Off" }[t.up ?? null];
-    rows.push({ id: t.entity_id ?? router.route, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false, state,
+    rows.push({ id: t.entity_id ?? router.route ?? router.observation, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false, state,
       tone: { true: "live", false: "bad", null: "off" }[t.up ?? null], share: "", devices: "", via: "", cells: "", speed: null, uptime: "", address: "", errors: null });
   }
   const hidden = new Set(lines.filter((l) => l.hidden).map((l) => l.entity));
@@ -405,7 +405,8 @@ export function model(router, hass, { config = {}, extras = null, history = null
   if (!fresh) {
     const since = blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
     Object.assign(result, { status: "No data", tone: "dim", level: "warn",
-      say: observation === "unreachable" ? `The router has not answered for ${span((now - since) / 60)}. It may be off or restarting.` : "The last answer from the router was incomplete." });
+      say: observation === "unreachable" ? `The router has not answered for ${span((now - since) / 60)}. It may be off or restarting.`
+        : observation === "delayed" ? "The last answer from the router was incomplete." : "Home Assistant is not connected to the router." });
   }
   const shown = rows.filter((l) => !l.hidden);
   return {
@@ -611,17 +612,22 @@ class KeeneticInternetCard extends Base {
       this._loaded = Date.now();
       this._loading = false;
     }
+    // Another router was chosen meanwhile: nothing has been read for it yet.
+    if (this._router && this._router.id !== router) this._load();
     this._update(true);
   }
 
   async _details() {
     if (!this._router || !this._hass) return;
+    const { id, entry } = this._router;
+    let extras = null;
     try {
-      this._extras = await this._hass.callWS({ type: `${DOMAIN}/lines`, entry_id: this._router.entry });
+      extras = await this._hass.callWS({ type: `${DOMAIN}/lines`, entry_id: entry });
     } catch {
       // An older integration is still running, or the router is not loaded.
-      this._extras = null;
     }
+    // Routers share line ids, so a late answer about another one would fit in.
+    if (this._router?.id === id) this._extras = extras;
   }
 
   _prepare() {
