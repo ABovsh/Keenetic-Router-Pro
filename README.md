@@ -84,7 +84,7 @@ After you update the router to 5.2 or later, switch to a token as described belo
 ### Already set up with a password? Switch to a token
 
 1. Create a token on the router as in [step 1](#1-create-an-access-token-on-the-router).
-2. In Home Assistant, open **Settings → Repairs → Switch <router> to an access token** and paste the token.
+2. In Home Assistant, open **Settings → Repairs → Switch <router> (<host>) to an access token** and paste the token.
 
 Your tracked clients and entities stay as they are. If **Use SSL** is off, first use **Reconfigure** to connect over HTTPS.
 

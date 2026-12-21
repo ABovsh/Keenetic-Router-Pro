@@ -166,6 +166,11 @@ async def test_runtime_raises_one_fixable_issue_for_password_only(monkeypatch, m
         assert create.call_args.args[2] == f"switch_to_token_{entry.entry_id}"
         assert create.call_args.kwargs["is_fixable"] is True
         assert create.call_args.kwargs["data"] == {"entry_id": entry.entry_id}
+        # Entries often share a title, so the Repair names the router's host too.
+        assert create.call_args.kwargs["translation_placeholders"] == {
+            "title": entry.title,
+            "host": entry.data["host"],
+        }
         assert len(session.calls) == 2
     else:
         create.assert_not_called()
