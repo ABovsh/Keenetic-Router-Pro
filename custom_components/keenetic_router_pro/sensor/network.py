@@ -15,7 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.const import UnitOfTime, UnitOfInformation, UnitOfDataRate, EntityCategory
 
-from ..const import LINK_STATE_UP, WAN_STATUS_CONNECTED, WAN_STATUS_LINK_UP
+from ..const import LINK_STATE_UP, VPN_INTERFACE_TYPES, WAN_STATUS_CONNECTED, WAN_STATUS_LINK_UP
 from ..const import COUNTER_DEADBAND_BYTES
 from .port import PortSensorMixin
 from ..coordinator import KeeneticCoordinator
@@ -392,7 +392,8 @@ class _WanBytesBase(
     """
     _attr_device_class = SensorDeviceClass.DATA_SIZE
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _TUNNEL_TYPES = frozenset({"wireguard", "openvpn", "sstp"})
+    # L2TP and PPTP are left out: providers use them for the access line itself.
+    _TUNNEL_TYPES = VPN_INTERFACE_TYPES - {"l2tp", "pptp"}
     _attr_native_unit_of_measurement = UnitOfInformation.BYTES
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     # A counter reset (router reboot) is a move far larger than the band, so

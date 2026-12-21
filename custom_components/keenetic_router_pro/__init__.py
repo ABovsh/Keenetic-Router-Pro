@@ -472,6 +472,8 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .card import async_restore_card
+
     data: dict[str, Any] = dict(entry.data)
 
     host: str | None = data.get("host") or data.get("ip")
@@ -533,6 +535,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.parent_device_id = _parent_device_id(hass, entry)
     coordinator.needs_client_data = _needs_client_data(entry)
     coordinator.needs_policies = _needs_policies(entry)
+
+    blocked = False
+
+    @callback
+    def _async_handle_rci_blocked() -> None:
+        """Raise the Repair even when the refusal follows an ordinary outage."""
+        nonlocal blocked
+        blocked = True
+        _async_create_rci_blocked_issue(hass, entry, host)
+
+    coordinator.on_rci_blocked = _async_handle_rci_blocked
     await coordinator.async_config_entry_first_refresh()
     _async_prune_client_entities(hass, entry)
     _async_prune_vpn_switches_shadowed_by_wan(hass, entry, coordinator.data)
@@ -569,8 +582,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator=coordinator,
     )
 
-    blocked = False
-
     @callback
     def _async_handle_client_events() -> None:
         """Fire new-device, join/leave and WAN-failover events for one tick."""
@@ -579,9 +590,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # with ``data`` unchanged — re-firing would duplicate EVENT_NEW_DEVICE
         # for devices already reported one tick earlier.
         if not coordinator.last_update_success:
-            if coordinator.rci_blocked:
-                blocked = True
-                _async_create_rci_blocked_issue(hass, entry, host)
             return
         if blocked:
             blocked = False
@@ -681,6 +689,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
 
+    await async_restore_card(hass)
     return True
 
 
@@ -693,6 +702,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove what outlives a single router once the last one goes."""
     from .card import async_unregister_card
 
+    _async_delete_rci_blocked_issue(hass, entry)
     await async_unregister_card(hass, entry.entry_id)
 
 

@@ -19,6 +19,7 @@ CARD_FILE = "keenetic-router-pro-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILE}"
 CARD_PATH = Path(__file__).parent / "frontend" / CARD_FILE
 _SERVED = f"{DOMAIN}_card_served"
+_REMOVED = f"{DOMAIN}_card_removed"
 
 
 def _listen_once(hass: HomeAssistant, action: Callable[[Any], Awaitable[None]]) -> None:
@@ -91,6 +92,16 @@ async def _async_register(hass: HomeAssistant) -> None:
         await resources.async_update_item(ours[0]["id"], {"res_type": "module", "url": url})
 
 
+async def async_restore_card(hass: HomeAssistant) -> None:
+    """Bring the card back for a router added after the last one was removed.
+
+    Home Assistant sets the integration up once per start, so a new entry
+    alone would leave dashboards without the card until the next restart.
+    """
+    if getattr(hass, "data", {}).pop(_REMOVED, False):
+        await async_setup_card(hass)
+
+
 async def async_unregister_card(hass: HomeAssistant, entry_id: str) -> None:
     """Drop the dashboard resource together with the last router."""
     if any(entry.entry_id != entry_id for entry in hass.config_entries.async_entries(DOMAIN)):
@@ -98,6 +109,7 @@ async def async_unregister_card(hass: HomeAssistant, entry_id: str) -> None:
     resources = getattr(hass.data.get("lovelace"), "resources", None)
     if not hasattr(resources, "async_delete_item"):
         return
+    hass.data[_REMOVED] = True
     try:
         for item in _our_items(resources):
             await resources.async_delete_item(item["id"])

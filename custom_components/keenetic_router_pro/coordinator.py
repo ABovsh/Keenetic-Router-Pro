@@ -180,6 +180,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._critical_fail_backoff_count = 0
         # The router refuses RCI on this address for good; see __init__.
         self.rci_blocked = False
+        # Called on every such refusal: after an outage listeners stay silent.
+        self.on_rci_blocked: Callable[[], None] | None = None
         # Optional fetch families can fail while the coordinator itself stays
         # healthy. Keep a short grace window, then mark only that source stale.
         self._source_failure_streaks: dict[str, int] = {}
@@ -376,6 +378,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.rci_blocked = critical_decision.action == "fail" and any(
                 isinstance(failure.error, KeeneticRciBlockedError) for failure in failed_fetches
             )
+            if self.rci_blocked and self.on_rci_blocked is not None:
+                self.on_rci_blocked()
             if critical_decision.action == "auth":
                 raise ConfigEntryAuthFailed(critical_decision.message)
             if critical_decision.action == "fail":
@@ -628,9 +632,18 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         version_available = ok("available_version", reads.version_available, None)
         interfaces = ok("interfaces", reads.interfaces, dict(previous.get("interfaces", {})))
         # The neighbour table can only prove an absence. Losing it for a poll
-        # must not bring home a client that it reported as expired.
+        # must not bring home a client that it reported as expired, and losing
+        # it for good must not keep a client away that has since returned.
+        neighbours_fresh = self._source_is_fresh(
+            "ip_neighbours",
+            attempted=True,
+            failed=isinstance(reads.ip_neighbours, BaseException),
+        )
         ip_neighbours = ok(
-            "ip_neighbours", reads.ip_neighbours, previous.get("_ip_neighbours", []), silent=True
+            "ip_neighbours",
+            reads.ip_neighbours,
+            previous.get("_ip_neighbours", []) if neighbours_fresh else [],
+            silent=True,
         )
         clients = merge_clients_with_neighbours(reads.clients, ip_neighbours)
         # On a transient mesh fetch failure keep the previous snapshot:

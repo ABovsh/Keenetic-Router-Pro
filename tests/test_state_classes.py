@@ -210,7 +210,7 @@ def test_client_last_seen_sensor_is_a_timestamp(
 
 
 @pytest.mark.parametrize("sensor_cls", [KeeneticWanRxBytesSensor, KeeneticWanTxBytesSensor])
-@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "L2TP", "UsbLte", "WireGuard", "OpenVPN", "SSTP"])
+@pytest.mark.parametrize("wan_type", ["Ethernet", "PPPoE", "L2TP", "UsbLte", "WireGuard", "OpenVPN", "SSTP", "ZeroTier"])
 def test_provider_traffic_keeps_monthly_statistics(sensor_cls, wan_type: str) -> None:
     """Monthly traffic per provider (a metered backup line) needs hourly statistics.
 
@@ -219,5 +219,5 @@ def test_provider_traffic_keeps_monthly_statistics(sensor_cls, wan_type: str) ->
     coordinator = SimpleNamespace(data={"wan_interfaces": [{"id": "ISP", "type": wan_type}]})
     entry = SimpleNamespace(entry_id="entry", title="Router")
     sensor = sensor_cls(coordinator, entry, "ISP")
-    expected = None if wan_type in ("WireGuard", "OpenVPN", "SSTP") else SensorStateClass.TOTAL_INCREASING
+    expected = None if wan_type in ("WireGuard", "OpenVPN", "SSTP", "ZeroTier") else SensorStateClass.TOTAL_INCREASING
     assert sensor._attr_state_class == expected

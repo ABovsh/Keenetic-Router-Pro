@@ -350,6 +350,20 @@ async def test_failed_neighbour_read_does_not_bring_a_client_home() -> None:
         assert PHONE not in coordinator.data["disconnected_clients"]
 
 
+async def test_a_lost_neighbour_table_does_not_keep_a_returned_client_away() -> None:
+    coordinator, session = await _started()
+    path = "show/ip/neighbour"
+    session.payloads[path]["neighbour"][0]["expired"] = True
+    tracker = KeeneticClientTracker(coordinator, ENTRY, PHONE, "Phone")
+    await _tick(coordinator, session)
+    session.status[path] = 503
+    seen = []
+    for _ in range(5):
+        await _tick(coordinator, session)
+        seen.append(tracker.is_connected)
+    assert seen == [False, False, False, True, True]
+
+
 async def test_order_of_neighbour_rows_does_not_move_a_client() -> None:
     coordinator, session = await _started()
     phone = session.payloads[HOSTS]["host"][0]
@@ -641,14 +655,18 @@ async def test_rejected_sign_in_is_tried_once_per_refresh() -> None:
     assert coordinator.router_observation.reason == "credentials_rejected"
 
 
-async def test_command_access_lost_while_running_raises_the_repair() -> None:
+@pytest.mark.parametrize("outage", [0, 6], ids=["at once", "after a long restart"])
+async def test_command_access_lost_while_running_raises_the_repair(outage) -> None:
     class Session(RecordingSession):
         closed = False
         blocked = False
+        down = False
 
         async def request(self, method, url, **kwargs):
             if url.endswith("/auth"):
                 return _Response(status=401)
+            if self.down:
+                return _Response(status=503, text="starting")
             if self.blocked:
                 return _Response(
                     status=403, text="Forbidden", headers={"X-Detail": "0x1237, rci-local only"}
@@ -673,11 +691,14 @@ async def test_command_access_lost_while_running_raises_the_repair() -> None:
 
     async def poll(times: int) -> None:
         for _ in range(times):
+            before = coordinator.last_update_success
             try:
                 await _tick(coordinator, session)
                 coordinator.last_update_success = True
             except UpdateFailed:
                 coordinator.last_update_success = False
+            if not before and not coordinator.last_update_success:
+                continue  # Home Assistant tells listeners about the first failure only
             for callback in list(listeners):
                 callback()
 
@@ -691,7 +712,10 @@ async def test_command_access_lost_while_running_raises_the_repair() -> None:
         await integration.async_setup_entry(hass, entry)
         coordinator = entry.runtime_data.coordinator
         assert issue not in issues
-        session.blocked = True
+        session.down = True
+        await poll(outage)
+        assert issue not in issues
+        session.down, session.blocked = False, True
         await poll(5)
         assert issue in issues
         session.blocked = False

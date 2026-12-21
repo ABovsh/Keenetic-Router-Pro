@@ -15,6 +15,8 @@ import pytest
 
 import custom_components.keenetic_router_pro as integration
 from custom_components.keenetic_router_pro import card
+from custom_components.keenetic_router_pro.http_session import _SESSION_KEY
+from test_integration_lifecycle import _FakeClient, _FakeConfigEntries, _FakeCoordinator, _FakeEntry
 
 ROOT = Path(__file__).parents[1]
 
@@ -143,6 +145,32 @@ def test_resource_goes_with_the_last_router_only(frontend):
         hass = make_hass(resources, entries=entries)
         asyncio.run(integration.async_remove_entry(hass, mine))
         assert len(resources.items) == left
+
+
+def test_a_router_added_after_the_last_one_was_removed_brings_the_card_back(frontend, monkeypatch):
+    resources = FakeResources()
+    hass = make_hass(resources)
+    hass.config_entries = _FakeConfigEntries()
+    hass.config_entries.async_entries = lambda _domain: []
+    hass.data[_SESSION_KEY] = SimpleNamespace(closed=False)
+    monkeypatch.setattr(integration, "KeeneticClient", _FakeClient)
+    monkeypatch.setattr(_FakeClient, "start_error", None)
+    monkeypatch.setattr(integration, "KeeneticCoordinator", _FakeCoordinator)
+    asyncio.run(card.async_setup_card(hass))
+    entry = _FakeEntry({"host": "192.0.2.1", "username": "u", "password": "p"})  # nosec B105
+    asyncio.run(integration.async_remove_entry(hass, entry))
+    assert resources.items == []
+    # Home Assistant calls async_setup once per start, so only the entry setup runs again.
+    assert asyncio.run(integration.async_setup_entry(hass, entry))
+    assert [item["url"].split("?")[0] for item in resources.items] == [card.CARD_URL]
+
+
+def test_removing_a_router_clears_its_refused_access_repair(frontend, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(integration.ir, "async_delete_issue", lambda _h, _d, key: deleted.append(key))
+    entry = _FakeEntry({})
+    asyncio.run(integration.async_remove_entry(make_hass(FakeResources()), entry))
+    assert f"rci_blocked_{entry.entry_id}" in deleted
 
 
 def test_manifest_lets_the_frontend_load_first():
