@@ -13,7 +13,7 @@ from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_TRACKED_CLIENTS
@@ -25,6 +25,9 @@ from .utils import normalize_mac
 _REDACTED = "**REDACTED**"
 
 TO_REDACT: set[str] = {
+    CONF_ACCESS_TOKEN,
+    "x-ndma-tkn",
+    "X-NDMA-TKN",
     CONF_PASSWORD,
     CONF_USERNAME,
     CONF_HOST,

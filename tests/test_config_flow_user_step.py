@@ -5,6 +5,9 @@ from __future__ import annotations
 from conftest import TEST_HOST, TEST_PASSWORD, TEST_USERNAME
 
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from test_api_lifecycle import FakeResponse, FakeSession
 
 from homeassistant.const import (
     CONF_HOST,
@@ -57,7 +60,18 @@ def _connection_input() -> dict[str, object]:
     }
 
 
-async def test_bad_credentials_reshows_connection_form_with_base_error() -> None:
+async def _submit_password(flow, data):
+    """Submit the two forms served to password users."""
+    connection = dict(data)
+    credentials = {key: connection.pop(key) for key in (CONF_USERNAME, CONF_PASSWORD)}
+    session = FakeSession([FakeResponse(401, headers={"WWW-Authenticate": "x-ndw2-interactive"})])
+    with patch("custom_components.keenetic_router_pro.config_flow.async_get_keenetic_session", return_value=session):
+        form = await flow.async_step_connection(connection)
+    assert form["step_id"] == "credentials"
+    return await flow.async_step_credentials(credentials)
+
+
+async def test_bad_credentials_reshows_credentials_form_with_base_error() -> None:
     flow = _flow()
 
     async def fail_auth(data):
@@ -65,10 +79,10 @@ async def test_bad_credentials_reshows_connection_form_with_base_error() -> None
 
     flow._async_connect = fail_auth
 
-    result = await flow.async_step_connection(_connection_input())
+    result = await _submit_password(flow, _connection_input())
 
     assert result["type"] == "form"
-    assert result["step_id"] == "connection"
+    assert result["step_id"] == "credentials"
     assert result["errors"] == {"base": "invalid_auth"}
 
 
@@ -95,7 +109,7 @@ async def test_good_credentials_proceed_to_client_selection_step() -> None:
     flow._async_connect = connect
 
     first = await flow.async_step_user({CONF_CONNECTION_MODE: CONNECTION_MODE_DIRECT})
-    result = await flow.async_step_connection(_connection_input())
+    result = await _submit_password(flow, _connection_input())
 
     assert first["type"] == "form"
     assert first["step_id"] == "connection"
@@ -122,7 +136,8 @@ async def test_good_credentials_with_no_clients_create_entry_for_discovered_host
 
     flow._async_connect = connect
 
-    result = await flow.async_step_connection(
+    result = await _submit_password(
+        flow,
         {
             **_connection_input(),
             CONF_HOST: "192.168.1.1",  # NOSONAR(python:S1313) — matches production discovery-override sentinel

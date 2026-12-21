@@ -645,6 +645,8 @@ async def test_command_access_lost_while_running_raises_the_repair() -> None:
         blocked = False
 
         async def request(self, method, url, **kwargs):
+            if url.endswith("/auth"):
+                return _Response(status=401)
             if self.blocked:
                 return _Response(
                     status=403, text="Forbidden", headers={"X-Detail": "0x1237, rci-local only"}

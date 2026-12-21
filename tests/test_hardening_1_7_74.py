@@ -171,6 +171,9 @@ class _FakeStartClient:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
 
+    async def async_supports_access_token(self, session: Any) -> bool:
+        return False
+
     async def async_start(self, session: Any) -> None:
         return None
 

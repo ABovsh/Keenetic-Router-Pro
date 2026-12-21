@@ -209,6 +209,7 @@ async def test_options_flow_creates_temporary_client_without_runtime_client(
                 "port": 100,
                 "ssl": False,
                 "use_challenge_auth": False,
+                "access_token": None,
             },
         ),
         ("start", None),

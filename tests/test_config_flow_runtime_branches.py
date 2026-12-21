@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from test_config_flow_user_step import _submit_password
 from conftest import TEST_HOST, TEST_PASSWORD, TEST_USERNAME
 
 import asyncio
@@ -224,7 +225,8 @@ async def test_connection_step_uses_discovered_host_and_creates_entry_when_clien
         )
     )
 
-    result = await flow.async_step_connection(
+    result = await _submit_password(
+        flow,
         {
             CONF_HOST: "192.168.1.1",
             CONF_PORT: 80,

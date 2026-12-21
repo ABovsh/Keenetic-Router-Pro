@@ -36,15 +36,27 @@ class _Transport:
     def __init__(
         self,
         host: str,
-        username: str,
-        password: str,
+        username: str | None = None,
+        password: str | None = None,
         port: int = 100,
         ssl: bool = False,
         request_timeout: int = DEFAULT_REQUEST_TIMEOUT,
         use_challenge_auth: bool = False,
+        *,
+        access_token: str | None = None,
     ) -> None:
         target = normalize_connection_target(host, port, ssl)
 
+        if access_token is not None:
+            if not ssl or not target.ssl:
+                raise KeeneticApiError("Access tokens require HTTPS")
+            if not access_token or not access_token.isprintable() or access_token.strip() != access_token:
+                raise KeeneticAuthError("Invalid access token")
+            if username is not None or password is not None:
+                raise KeeneticApiError("Choose a single authentication method")
+
+        self._access_token = access_token
+        self._token_supported: bool | None = None
         self._host = target.host
         self._username = username
         self._password = password
@@ -63,7 +75,7 @@ class _Transport:
         self._node_auth_headers: dict[tuple[str, int], Dict[str, str]] = {}
 
         # NOTE: __repr__ is overridden below so that any accidental log of
-        # repr(client) / f"{client}" never exposes the password or username.
+        # repr(client) / f"{client}" never exposes credentials.
 
         # Capability caches. None -> unknown, False -> endpoint not on this
         # device/firmware (skip future calls to avoid router-side log spam),
@@ -135,7 +147,7 @@ class _Transport:
         return self._ssl
 
     def __repr__(self) -> str:
-        """Redacted repr — never expose username/password in logs or tracebacks."""
+        """Redacted repr — never expose credentials in logs or tracebacks."""
         return (
             f"KeeneticClient(host='<redacted>', port={self._port}, "
             f"ssl={self._ssl}, username='<redacted>', password='<redacted>', "
@@ -195,8 +207,11 @@ class _Transport:
                     params=params,
                     json=json,
                     headers=headers,
+                    allow_redirects=self._access_token is None,
                 )
                 async with resp:
+                    if self._access_token is not None:
+                        self._check_token_response(resp)
                     needs_retry = resp.status == 401
                     if needs_retry:
                         # Auth cookies can expire. Retry once after a fresh
@@ -227,10 +242,17 @@ class _Transport:
                     return await self._handle_response(
                         resp, path, allow_text=allow_text, generation=retry_generation
                     )
-        except asyncio.TimeoutError as err:
-            raise KeeneticApiError(f"Timeout for {path}") from err
+        except asyncio.TimeoutError:
+            raise KeeneticApiError(f"Timeout for {path}") from None
         except aiohttp.ClientError as err:
-            raise KeeneticApiError(f"Connection error: {type(err).__name__}") from err
+            # aiohttp errors can include request_info with the full headers.
+            raise KeeneticApiError(f"Connection error: {type(err).__name__}") from None
+
+    def _redact_token(self, text: str) -> str:
+        """A router or proxy may echo a credential in an unlabelled error."""
+        if self._access_token is None:
+            return text
+        return text.replace(self._access_token, "<redacted>")
 
     async def _handle_response(
         self,
@@ -254,7 +276,7 @@ class _Transport:
             raise KeeneticRciBlockedError("The router closed this RCI address", status=403)
 
         if resp.status >= 400:
-            text = await resp.text()
+            text = self._redact_token(await resp.text())
             if resp.status == 502:
                 raise KeeneticApiError(
                     "HTTP error 502 for "
@@ -289,7 +311,7 @@ class _Transport:
         """
         data = await self._rci_read(subpath, params)
         if (message := _inline_error(data)) is not None:
-            raise KeeneticApiError(f"RCI error for {subpath}: {_response_summary(message)}")
+            raise KeeneticApiError(f"RCI error for {subpath}: {_response_summary(self._redact_token(message))}")
         return data
 
     async def _rci_read(self, subpath: str, params: Dict[str, Any] | None) -> Any:
@@ -380,7 +402,7 @@ class _Transport:
                 None,
             )
             if error_marker:
-                raise KeeneticApiError(error_marker)
+                raise KeeneticApiError(self._redact_token(error_marker))
         return result
 
     async def _async_save_configuration(self, change: str) -> None:
@@ -437,8 +459,11 @@ class _Transport:
         except asyncio.CancelledError:
             raise
         except KeeneticApiError as err:
-            # A 401 for this path alone, after a good sign-in, has a status.
-            if isinstance(err, KeeneticAuthError) and err.status is None:
+            # A token rejection is final. A password session may still
+            # work on individual endpoints after a batch-only 401.
+            if isinstance(err, KeeneticAuthError) and (
+                self._access_token is not None or err.status is None
+            ):
                 raise
             _LOGGER.debug(
                 "RCI batch POST failed: %s", err

@@ -14,6 +14,7 @@ import aiohttp
 
 from homeassistant import config_entries
 from homeassistant.const import (
+    CONF_ACCESS_TOKEN,
     CONF_HOST,
     CONF_PORT,
     CONF_USERNAME,
@@ -267,6 +268,7 @@ def _connection_schema(
     *,
     validate_port: bool = False,
     include_mode: bool = True,
+    include_credentials: bool = True,
 ) -> vol.Schema:
     """Build the shared connection schema for setup, reauth and reconfigure."""
     defaults = _connection_defaults(defaults)
@@ -285,16 +287,10 @@ def _connection_schema(
         if validate_port:
             port_validator = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
         fields[vol.Optional(CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_PORT))] = port_validator
-    fields[vol.Required(CONF_USERNAME, default=defaults.get(CONF_USERNAME, "admin"))] = str
-    fields[vol.Required(CONF_PASSWORD)] = _PASSWORD_SELECTOR
     if defaults[CONF_CONNECTION_MODE] == CONNECTION_MODE_DIRECT:
         fields[vol.Optional(CONF_SSL, default=defaults.get(CONF_SSL, DEFAULT_SSL))] = bool
-        fields[
-            vol.Optional(
-                CONF_USE_CHALLENGE_AUTH,
-                default=defaults.get(CONF_USE_CHALLENGE_AUTH, False),
-            )
-        ] = bool
+    if include_credentials:
+        fields.update(_reauth_schema(defaults).schema)
     return vol.Schema(fields)
 
 
@@ -310,8 +306,23 @@ def _mode_schema(default_mode: str = CONNECTION_MODE_DIRECT) -> vol.Schema:
     )
 
 
+def token_schema() -> vol.Schema:
+    """Never prefill a stored token."""
+    return vol.Schema({vol.Required(CONF_ACCESS_TOKEN): _PASSWORD_SELECTOR})
+
+
+def with_token(data: dict[str, Any], token: str) -> dict[str, Any]:
+    """Replace password credentials without disturbing identity or tracking."""
+    updated = {**data, CONF_ACCESS_TOKEN: token.strip()}
+    for key in (CONF_USERNAME, CONF_PASSWORD, CONF_USE_CHALLENGE_AUTH):
+        updated.pop(key, None)
+    return updated
+
+
 def _reauth_schema(entry_data: dict[str, Any]) -> vol.Schema:
     """Build the credential update schema for the entry's connection mode."""
+    if CONF_ACCESS_TOKEN in entry_data:
+        return token_schema()
     fields: dict[Any, Any] = {
         vol.Required(
             CONF_USERNAME,
@@ -329,19 +340,8 @@ def _reauth_schema(entry_data: dict[str, Any]) -> vol.Schema:
     return vol.Schema(fields)
 
 
-class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Keenetic Router Pro config flow."""
-
-    VERSION = 1
-
-    def __init__(self) -> None:
-        """Initialize the config flow."""
-        self._discovered_host: str | None = None
-        self._discovered_name: str | None = None
-        self._available_clients: list[dict[str, Any]] = []
-        self._user_input: dict[str, Any] = {}
-        self._title: str = ""
-        self._selected_connection_mode: str = CONNECTION_MODE_DIRECT
+class RouterValidation:
+    """Shared connection and identity checks for configuration and Repairs."""
 
     async def _async_connect(
         self, data: dict[str, Any]
@@ -349,11 +349,12 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Connect to the router and return client plus core identity data."""
         session = async_get_keenetic_session(self.hass)
         client = KeeneticClient(
-            host=data[CONF_HOST],
-            username=data[CONF_USERNAME],
-            password=data[CONF_PASSWORD],
-            port=data[CONF_PORT],
-            ssl=data[CONF_SSL],
+            host=data.get(CONF_HOST) or data.get("ip"),
+            username=data.get(CONF_USERNAME),
+            password=data.get(CONF_PASSWORD),
+            access_token=data.get(CONF_ACCESS_TOKEN),
+            port=data.get(CONF_PORT, DEFAULT_PORT),
+            ssl=data.get(CONF_SSL, DEFAULT_SSL),
             use_challenge_auth=data.get(CONF_USE_CHALLENGE_AUTH, False),
         )
         await client.async_start(session)
@@ -367,14 +368,9 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         new_data: dict[str, Any],
         log_context: str,
     ) -> dict[str, str] | None:
-        """Validate new data against the router. Returns error dict or None on success.
-
-        On success, callers are expected to follow up with
-        ``async_update_reload_and_abort`` so HA persists the new data,
-        reloads the integration, and aborts the flow in one step. The
-        previous pattern (``async_update_entry`` + manual abort + a
-        background reload triggered by an update listener) is deprecated.
-        """
+        """Validate before the caller saves and reloads the entry."""
+        if CONF_ACCESS_TOKEN in new_data and not new_data.get(CONF_SSL):
+            return {"base": "token_requires_https"}
         try:
             _, _, interfaces = await self._async_connect(new_data)
         except KeeneticRciBlockedError:
@@ -385,14 +381,50 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return {"base": "cannot_connect"}
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("Unexpected error during %s", log_context)
+        except Exception as err:  # noqa: BLE001 — never include request headers
+            _LOGGER.error("Unexpected error during %s: %s", log_context, type(err).__name__)
             return {"base": "unknown"}
 
         if self._router_mac_mismatch(entry.unique_id, interfaces):
             return {"base": ABORT_WRONG_ROUTER}
 
         return None
+
+    @staticmethod
+    def _router_mac_mismatch(
+        unique_id: str | None, interfaces: dict[str, Any]
+    ) -> bool:
+        """Report a mismatch only when both the entry and probe have MAC evidence."""
+        suffix = (unique_id or "").strip().rpartition(" ")[2].lower()
+        if not re.fullmatch(r"[0-9a-f]{8}", suffix) or not isinstance(interfaces, dict):
+            return False
+
+        has_mac = False
+        for iface in interfaces.values():
+            if not isinstance(iface, dict):
+                continue
+            mac = normalize_mac(iface.get("mac"))
+            if not mac or mac == ZERO_MAC:
+                continue
+            if mac.replace(":", "").endswith(suffix):
+                return False
+            has_mac = True
+        return has_mac
+
+
+class KeeneticRouterProConfigFlow(RouterValidation, config_entries.ConfigFlow, domain=DOMAIN):
+    """Keenetic Router Pro config flow."""
+
+    VERSION = 1
+
+    def __init__(self) -> None:
+        """Initialize the config flow."""
+        self._discovered_host: str | None = None
+        self._discovered_name: str | None = None
+        self._available_clients: list[dict[str, Any]] = []
+        self._user_input: dict[str, Any] = {}
+        self._title: str = ""
+        self._selected_connection_mode: str = CONNECTION_MODE_DIRECT
 
     @staticmethod
     def _unique_id_from_router(
@@ -431,27 +463,6 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         hostname = system_info.get("hostname", host)
         return f"{vendor} {device} {hostname}", f"{vendor} {device}"
-
-    @staticmethod
-    def _router_mac_mismatch(
-        unique_id: str | None, interfaces: dict[str, Any]
-    ) -> bool:
-        """Report a mismatch only when both the entry and probe have MAC evidence."""
-        suffix = (unique_id or "").strip().rpartition(" ")[2].lower()
-        if not re.fullmatch(r"[0-9a-f]{8}", suffix) or not isinstance(interfaces, dict):
-            return False
-
-        has_mac = False
-        for iface in interfaces.values():
-            if not isinstance(iface, dict):
-                continue
-            mac = normalize_mac(iface.get("mac"))
-            if not mac or mac == ZERO_MAC:
-                continue
-            if mac.replace(":", "").endswith(suffix):
-                return False
-            has_mac = True
-        return has_mac
 
     async def async_step_ssdp(self, discovery_info: SsdpServiceInfo) -> FlowResult:
         """Handle a discovered Keenetic router via SSDP."""
@@ -536,12 +547,62 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                 data = _normalize_connection_data(data)
 
-                _LOGGER.debug(
-                    "Attempting to connect to router at %s:%s",
-                    mask_identifier(data[CONF_HOST]),
-                    data[CONF_PORT],
+                probe = KeeneticClient(host=data[CONF_HOST], port=data[CONF_PORT], ssl=data[CONF_SSL])
+                supports_token = await probe.async_supports_access_token(
+                    async_get_keenetic_session(self.hass)
                 )
+            except KeeneticRciBlockedError:
+                errors["base"] = "rci_blocked"
+            except (KeeneticApiError, ValueError):
+                errors["base"] = "cannot_connect"
+            else:
+                self._user_input = data
+                if not supports_token:
+                    return await self.async_step_credentials()
+                if data[CONF_SSL]:
+                    return await self.async_step_token()
+                errors["base"] = "token_requires_https"
 
+        default_host = (
+            "rsi.example.keenetic.pro"
+            if self._selected_connection_mode == CONNECTION_MODE_KEENDNS_PROTECTED
+            else self._discovered_host
+        )
+        # Without a discovered host the schema falls back to the factory address.
+        defaults = _connection_defaults(
+            {CONF_CONNECTION_MODE: self._selected_connection_mode}
+            | ({CONF_HOST: default_host} if default_host else {})
+        )
+
+        return self.async_show_form(
+            step_id="connection",
+            data_schema=_connection_schema(
+                {**defaults, **(user_input or {})}, include_mode=False, include_credentials=False
+            ),
+            errors=errors,
+            description_placeholders={"name": self._discovered_name}
+            if self._discovered_name
+            else None,
+        )
+
+    async def async_step_token(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Ask for a token only on a secure, token-capable endpoint."""
+        return await self._async_credentials("token", token_schema(), user_input)
+
+    async def async_step_credentials(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Keep password login for older routers."""
+        return await self._async_credentials("credentials", _reauth_schema(self._user_input), user_input)
+
+    async def _async_credentials(
+        self, step_id: str, schema: vol.Schema, user_input: dict[str, Any] | None
+    ) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if step_id == "token":
+                data = with_token(self._user_input, user_input[CONF_ACCESS_TOKEN])
+            else:
+                data = {**self._user_input, **user_input}
+            try:
                 client, system_info, interfaces = await self._async_connect(data)
                 unique_id, title = self._unique_id_from_router(
                     system_info, interfaces, data[CONF_HOST]
@@ -573,7 +634,6 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
 
             except AbortFlow:
-                # "Already configured" must abort cleanly, not show "unknown".
                 raise
             except KeeneticRciBlockedError:
                 errors["base"] = "rci_blocked"
@@ -583,30 +643,11 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("Unexpected error during setup")
+            except Exception as err:  # noqa: BLE001 — never include request headers
+                _LOGGER.error("Unexpected error during setup: %s", type(err).__name__)
                 errors["base"] = "unknown"
 
-        default_host = (
-            "rsi.example.keenetic.pro"
-            if self._selected_connection_mode == CONNECTION_MODE_KEENDNS_PROTECTED
-            else self._discovered_host or "192.168.1.1"  # NOSONAR python:S1313 — Keenetic factory-default discovery sentinel.
-        )
-        defaults = _connection_defaults(
-            {
-                CONF_CONNECTION_MODE: self._selected_connection_mode,
-                CONF_HOST: default_host,
-            }
-        )
-
-        return self.async_show_form(
-            step_id="connection",
-            data_schema=_connection_schema(defaults, include_mode=False),
-            errors=errors,
-            description_placeholders={"name": self._discovered_name}
-            if self._discovered_name
-            else None,
-        )
+        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
 
     async def async_step_select_clients(
         self, user_input: dict[str, Any] | None = None
@@ -666,6 +707,8 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             new_data = {**entry_data, **user_input}
+            if CONF_ACCESS_TOKEN in entry_data:
+                new_data = with_token(entry_data, user_input[CONF_ACCESS_TOKEN])
             errors = await self._async_validate_and_update(entry, new_data, "reauth") or {}
             if errors.get("base") == ABORT_WRONG_ROUTER:
                 return self.async_abort(reason=ABORT_WRONG_ROUTER)
@@ -738,6 +781,8 @@ class KeeneticRouterProConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # form error instead of raising out of the flow.
                 errors["base"] = "cannot_connect"
             else:
+                if CONF_ACCESS_TOKEN in entry_data:
+                    new_data = with_token(new_data, user_input[CONF_ACCESS_TOKEN])
                 errors = await self._async_validate_and_update(
                     entry, new_data, "reconfigure"
                 ) or {}
@@ -859,6 +904,7 @@ class KeeneticOptionsFlow(config_entries.OptionsFlow):
                     host=data.get(CONF_HOST),
                     username=data.get(CONF_USERNAME),
                     password=data.get(CONF_PASSWORD),
+                    access_token=data.get(CONF_ACCESS_TOKEN),
                     port=data.get(CONF_PORT, DEFAULT_PORT),
                     ssl=data.get(CONF_SSL, DEFAULT_SSL),
                     use_challenge_auth=data.get(CONF_USE_CHALLENGE_AUTH, False),

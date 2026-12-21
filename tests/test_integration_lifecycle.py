@@ -84,6 +84,9 @@ class _FakeClient:
         self.started_with = None
         _FakeClient.instances.append(self)
 
+    async def async_supports_access_token(self, session: Any) -> bool:
+        return False
+
     async def async_start(self, session: Any) -> None:
         if self.start_error:
             raise self.start_error
@@ -291,6 +294,7 @@ def test_setup_entry_does_not_create_http_repair_for_loopback_or_ssl(
 
     assert created_issues == []
     assert deleted_issues == [
+        (hass, DOMAIN, f"switch_to_token_{entry.entry_id}"),
         (hass, DOMAIN, f"{ISSUE_INSECURE_HTTP}_{entry.entry_id}"),
         (hass, DOMAIN, f"{ISSUE_RCI_BLOCKED}_{entry.entry_id}"),
     ]
@@ -323,9 +327,10 @@ def test_unload_entry_clears_http_repair_issue_only_after_platform_unload(
 
     assert asyncio.run(async_unload_entry(hass, entry)) is True
     assert hass.config_entries.unloaded == [(entry, PLATFORMS)]
-    # Both entry-scoped issues go: a removed entry must not leave its
+    # All entry-scoped issues go: a removed entry must not leave its
     # "unsupported features" notice behind in Repairs.
     assert deleted == [
+        (hass, DOMAIN, f"switch_to_token_{entry.entry_id}"),
         (hass, DOMAIN, f"{ISSUE_INSECURE_HTTP}_{entry.entry_id}"),
         (hass, DOMAIN, f"unsupported_features_{entry.entry_id}"),
     ]

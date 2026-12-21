@@ -28,3 +28,16 @@ def test_english_translations_match_strings_config_options_and_issues() -> None:
 
     for key in ("config", "options", "issues"):
         assert _shape(english.get(key, {})) == _shape(strings.get(key, {}))
+
+
+def test_token_steps_and_repair_have_setup_instructions():
+    strings = _load_json(INTEGRATION / "strings.json")
+    assert strings == _load_json(INTEGRATION / "translations" / "en.json")
+    steps = strings["config"]["step"]
+    issue = strings["issues"]["switch_to_token"]
+    assert issue["title"] == "Switch to an access token"
+    for step in (steps["token"], issue["fix_flow"]["step"]["token"]):
+        assert step["data"] == {"access_token": "Access token"}
+        assert "Web interface" in step["description"]
+        assert "Access Tokens → Add token" in step["description"]
+        assert "4." in step["description"]

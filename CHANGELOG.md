@@ -12,6 +12,8 @@ git log.
 
 ### ✨ Added
 
+- **Sign in with an access token on KeeneticOS 5.2 or later.** Setup asks for a token over HTTPS. Older routers still use a username and password.
+- **Switch to a token in Home Assistant Repairs.** Paste the token once to replace the saved username and password. Mesh firmware updates with a token go through the controller.
 - **Dashboard: the Keenetic Internet card shows what your internet runs on and what went wrong today.** One card covers one router with its uplinks and VPNs. It is modular: compact, full or in between.
 
 ### ⚠️ Breaking

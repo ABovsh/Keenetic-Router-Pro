@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -37,6 +38,7 @@ from .const import (
     EVENT_CLIENT_DISCONNECTED,
     EVENT_NEW_DEVICE,
     EVENT_WAN_FAILOVER,
+    ISSUE_SWITCH_AUTH,
 )
 from .coordinator import KeeneticCoordinator
 from .utils import (
@@ -484,7 +486,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     username: str | None = data.get("username")
     password: str | None = data.get("password")
-    if not username or not password:
+    token = data.get(CONF_ACCESS_TOKEN)
+    if CONF_ACCESS_TOKEN in data:
+        if not isinstance(token, str) or not token or username is not None or password is not None:
+            raise ConfigEntryNotReady("Invalid token configuration; please reconfigure the integration")
+    elif not username or not password:
         # A stored entry missing credentials is unrecoverable without user
         # action — fail cleanly rather than passing None into the API client.
         raise ConfigEntryNotReady(
@@ -504,6 +510,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             host=host,
             username=username,
             password=password,
+            access_token=token,
             port=port,
             ssl=use_ssl,
             use_challenge_auth=bool(data.get(CONF_USE_CHALLENGE_AUTH, False)),
@@ -529,6 +536,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     _async_prune_client_entities(hass, entry)
     _async_prune_vpn_switches_shadowed_by_wan(hass, entry, coordinator.data)
+
+    issue_id = f"{ISSUE_SWITCH_AUTH}_{entry.entry_id}"
+    try:
+        offer_token = token is None and await client.async_supports_access_token(session)
+    except KeeneticApiError:
+        # An optional probe must never prevent a working password entry loading.
+        _LOGGER.debug("Access token support could not be checked")
+    else:
+        if offer_token:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_SWITCH_AUTH,
+                translation_placeholders={"title": entry.title},
+                data={"entry_id": entry.entry_id},
+            )
+        else:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
     _async_update_insecure_http_issue(hass, entry, host, use_ssl)
     _async_delete_rci_blocked_issue(hass, entry)
@@ -678,6 +706,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not unload_ok:
         return False
 
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_SWITCH_AUTH}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_INSECURE_HTTP}_{entry.entry_id}")
     ir.async_delete_issue(
         hass, DOMAIN, f"{ISSUE_UNSUPPORTED_FEATURES}_{entry.entry_id}"
