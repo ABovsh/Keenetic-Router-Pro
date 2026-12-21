@@ -14,7 +14,7 @@
 [![Maintainability](https://sonarcloud.io/api/project_badges/measure?project=ABovsh_Keenetic-Router-Pro&metric=sqale_rating)](https://sonarcloud.io/component_measures?id=ABovsh_Keenetic-Router-Pro&metric=sqale_rating)
 [![Coverage](https://img.shields.io/sonar/coverage/ABovsh_Keenetic-Router-Pro?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarcloud&label=coverage)](https://sonarcloud.io/component_measures?id=ABovsh_Keenetic-Router-Pro&metric=coverage)
 
-[Installation](#installation) · [Setup](#setup) · [Switch to a token](#switch-an-existing-installation-to-a-token) · [Dashboard card](#dashboard-card) · [Automations](#automations) · [Client options](#client-options) · [Troubleshooting](#troubleshooting)
+[Installation](#installation) · [Setup](#setup) · [Switch to a token](#already-set-up-with-a-password-switch-to-a-token) · [Dashboard card](#dashboard-card) · [Automations](#automations) · [Client options](#client-options) · [Troubleshooting](#troubleshooting)
 
 ## Features
 
@@ -48,88 +48,54 @@ Extract it into `custom_components/keenetic_router_pro/` in your Home Assistant 
 
 [![Add Keenetic Router Pro to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=keenetic_router_pro)
 
-Open **Settings → Devices & services**. Select the discovered router or choose **Add integration → Keenetic Router Pro**.
+### 1. Create an access token on the router
 
-For **Connection mode**, choose **Direct / local**. Enter the router's HTTPS settings.
+On **KeeneticOS 5.2 or later** sign in with an access token. This is the recommended way: Home Assistant never gets your admin password, and you can revoke the token on the router at any time.
 
-| Field | What to enter |
-| --- | --- |
-| **Host** | The KeenDNS name on the router's certificate, for example `myrouter.keenetic.pro` |
-| **Port** | `443` or your router's custom HTTPS port |
-| **Use SSL** | On |
+1. In the router's web interface, open **Management → Users and Access** and add a user with **Web interface** permission.
+2. Sign out and sign in again as that user.
+3. Open **Users and Access → Access Tokens → Add token**. Copy the token: it is shown only once.
 
+### 2. Add the router to Home Assistant
+
+1. Open **Settings → Devices & services**. Select the discovered router or choose **Add integration → Keenetic Router Pro**.
+2. For **Connection mode**, choose **Direct / local** and enter:
+
+   | Field | What to enter |
+   | --- | --- |
+   | **Host** | The KeenDNS name on the router's certificate, for example `myrouter.keenetic.pro` |
+   | **Port** | `443` or your router's custom HTTPS port |
+   | **Use SSL** | On |
+
+3. Paste the token into **Access token**.
+4. Optionally select the clients to track. You can change them later under **Configure**.
+
+The token is sent only over HTTPS with a verified certificate. The integration refuses it on plain HTTP.
 On your local network, make sure the KeenDNS name resolves to the router's local address.
 
-### Sign in with an access token (KeeneticOS 5.2 or later)
+<details>
+<summary><b>Routers before KeeneticOS 5.2: username and password</b></summary>
 
-The integration requires HTTPS with a trusted certificate for access tokens.
+Older firmware has no access tokens. In step 2, enter the router's **Username** and **Password** instead and turn on **Use challenge authentication**.
+After you update the router to 5.2 or later, switch to a token as described below.
 
-1. On the router, open **Management → Users and Access** and create a user with **Web interface** permission.
-2. Sign in to the router as that user.
-3. Open **Users and Access → Access Tokens → Add token** and copy the token. It appears only once.
-4. In Home Assistant, paste it into **Access token**.
+</details>
 
-On **KeeneticOS versions before 5.2**, enter **Username** and **Password**. For **Direct / local**, turn on **Use challenge authentication**.
+### Already set up with a password? Switch to a token
 
-If Home Assistant lists clients, select the devices you want to track. You can change this later under **Configure**.
+1. Create a token on the router as in [step 1](#1-create-an-access-token-on-the-router).
+2. In Home Assistant, open **Settings → Repairs → Switch <router> to an access token** and paste the token.
 
-### Switch an existing installation to a token
-
-If **Use SSL** is off, use **Reconfigure** to set up [HTTPS](#setup) first.
-In Home Assistant, open the **Switch <router> to an access token** Repair and paste the token.
-This replaces your saved username and password without changing your tracked clients.
+Your tracked clients and entities stay as they are. If **Use SSL** is off, first use **Reconfigure** to connect over HTTPS.
 
 ## Dashboard card
 
-The included **Keenetic Internet** card shows which lines are in use, which are ready as backups and when problems occurred.
+The included **Keenetic Internet** card shows which internet lines are in use, which are ready as backups and when problems occurred.
+Edit a dashboard, choose **Add card → Keenetic Internet** and select your router. Turn its parts on or off in the card editor.
 
 <p align="center"><img src="docs/images/internet-card.png" width="900" alt="The same Keenetic Internet card in three sizes: compact, standard and with everything on"></p>
 
-Edit a dashboard, choose **Add card → Keenetic Internet** and select your router.
-Add one card per router. If the card is missing, refresh the browser page.
-
-### Choose what to show
-
-Use the card editor to rename or hide individual lines and turn these options on or off.
-
-| Card option | YAML key | Default |
-| --- | --- | --- |
-| VPN and tunnels | `vpn` | On |
-| Timeline of the last 24 hours | `timeline` | On |
-| Last problems | `problems` | On |
-| Speed of each line | `speed` | Off |
-| Uptime of each line | `uptime` | Off |
-| IP address of each line | `address` | Off |
-| Errors of each line | `errors` | Off |
-| Ethernet ports in the last problems | `ports` | Off |
-
-### Read the timeline
-
-<p align="center"><img src="docs/images/internet-card-problems.png" width="900" alt="Keenetic Internet card with two lines sharing the traffic, with no internet on the main line, and with a VPN that is down"></p>
-
-Each cell represents one hour of Home Assistant history. Tap a line to open its entity.
-
-- **Teal** shows a line in use or a connected VPN. **Gray** shows a line on standby.
-- **Amber** can indicate a brief outage, restart or reconnect.
-- **Red** means the line was down for at least 30 minutes that hour or is down now.
-
-### Compact card with speeds
-
-Replace the example `router` value with the entity ID of your router's **Default route** sensor.
-
-```yaml
-type: custom:keenetic-internet-card
-router: sensor.router_default_route
-vpn: false
-timeline: false
-problems: false
-speed: true
-```
-
-### Compare monthly downtime
-
-Add a statistics card for each internet line's **Downtime** sensor and show the change over the same month.
-Compare it with the router's **Internet Downtime**, which counts time when all enabled uplinks lacked internet access.
+The timeline has one cell per hour: **teal** in use, **gray** standby, **amber** a brief outage or reconnect, **red** down for 30 minutes or more.
 
 ## Automations
 
