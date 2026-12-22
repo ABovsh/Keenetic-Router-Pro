@@ -119,9 +119,12 @@ function runs(list, of, join = (a) => a) {
   let open = null;
   for (const seg of list) {
     const value = of(seg);
-    if (value && open) Object.assign(open, { to: seg.to, value: join(open.value, value) });
-    else if (value) out.push((open = { from: seg.from, to: seg.to, value }));
     if (!value) open = null;
+    else if (open) Object.assign(open, { to: seg.to, value: join(open.value, value) });
+    else {
+      open = { from: seg.from, to: seg.to, value };
+      out.push(open);
+    }
   }
   return out;
 }
@@ -173,6 +176,24 @@ function diagnose(state, a, vpn) {
 
 const CHAINS = { port: ["no", "", ""], address: ["ok", "no", ""], internet: ["ok", "ok", "no"] };
 
+/** What is wrong with a line now; undefined while nobody can say. */
+function present(off, known, state, a, vpn) {
+  if (off) return "off";
+  return known ? diagnose(state, a, vpn) : undefined;
+}
+
+function iconOf(kind, a, vpn) {
+  if (vpn) return kind === "cmap" ? "link" : "shield";
+  const text = [a.type, a.description].join(" ");
+  return /lte|usb|modem|mobile/i.test(text) ? "mobile" : "port";
+}
+
+function nameOf(part, a, config) {
+  if (config.names?.[part.entity]) return config.names[part.entity];
+  const own = part.device.name_by_user || part.id;
+  return part.kind === "cmap" ? own : a.description || own;
+}
+
 function readLine(part, hass, config, history, now, fresh) {
   const live = hass.states[part.entity];
   const a = live.attributes;
@@ -180,7 +201,7 @@ function readLine(part, hass, config, history, now, fresh) {
   const vpn = Boolean(type);
   const off = part.switches.some((id) => hass.states[id]?.state === "off");
   const known = fresh && KNOWN({ s: live.state });
-  const problem = off ? "off" : known ? diagnose(live.state, a, vpn) : undefined;
+  const problem = present(off, known, live.state, a, vpn);
   const history_ = segments(part.entity, hass, history, now);
   const outages = off ? [] : runs(history_, ({ s, a: x }) => {
     const found = diagnose(s, x, vpn);
@@ -188,8 +209,8 @@ function readLine(part, hass, config, history, now, fresh) {
   }, worse);
   return {
     ...part, vpn, type: type ?? "", problem, outages, seen: history_, rank: a.priority ?? 0,
-    icon: vpn ? (part.kind === "cmap" ? "link" : "shield") : /lte|usb|modem|mobile/i.test(`${a.type} ${a.description}`) ? "mobile" : "port",
-    name: config.names?.[part.entity] || (part.kind === "cmap" ? part.device.name_by_user || part.id : a.description || part.device.name_by_user || part.id),
+    icon: iconOf(part.kind, a, vpn),
+    name: nameOf(part, a, config),
     hidden: (config.hide ?? []).includes(part.entity), address: a.public_ip, route: known && a.defaultgw === true,
     reconnects: part.session ? starts(part.session, hass, history, now) : [],
   };
@@ -246,7 +267,7 @@ function volume(line, hass, history, strip) {
     counted = true;
     for (let i = 1; i < rows.length; i++) {
       const [before, after] = [rows[i - 1], rows[i]];
-      if (!(after.lu > before.lu)) continue;
+      if (after.lu <= before.lu) continue;
       const delta = (Number(after.s) - Number(before.s)) * scale;
       const growth = delta < 0 ? Number(after.s) * scale : delta;
       // Less than one step can go unpublished, so anything above it came in the last poll.
@@ -260,9 +281,15 @@ function volume(line, hass, history, strip) {
 
 const total = (list) => list.reduce((sum, x) => sum + x, 0);
 
+function inUnits(bytes) {
+  if (bytes >= 1e12) return [bytes / 1e12, "TB"];
+  if (bytes >= 1e9) return [bytes / 1e9, "GB"];
+  return [bytes / 1e6, "MB"];
+}
+
 function amount(bytes) {
   if (bytes < STEP) return "under 100 MB";
-  const [value, unit] = bytes >= 1e12 ? [bytes / 1e12, "TB"] : bytes >= 1e9 ? [bytes / 1e9, "GB"] : [bytes / 1e6, "MB"];
+  const [value, unit] = inUnits(bytes);
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${unit}`;
 }
 
@@ -282,56 +309,78 @@ function cells(line, quiet, marks, blind, now, strip) {
 
 // ----------------------------------------------------------------------- log
 
-/** Everything that went wrong, newest first; one cause is told once. */
-function collect(router, lines, routes, hass, history, now, config) {
-  const restarts = router.boot ? starts(router.boot, hass, history, now) : [];
-  const blind = router.observation
-    ? runs(segments(router.observation, hass, history, now), (x) => x.s === "unreachable") : [];
-  const ended = (to) => (to >= now ? null : to);
-  const events = restarts.map((at) => {
-    const around = blind.find((b) => b.from - 300 <= at && at <= b.to + 300);
-    return { text: "Router restarted", id: router.boot, kind: "restart", at, from: around ? Math.min(around.from, at) : at, to: around?.to ?? at, around };
-  });
-  const explained = (at) => events.some((e) => e.kind === "restart" && at >= e.from - 180 && at <= e.to + 360);
-  for (const b of blind) {
-    if (!events.some((e) => e.around === b)) events.push({ text: "Router not answering", id: router.observation, kind: "blind", from: b.from, to: ended(b.to) });
-  }
+/** A restart of the router, with the silence around it. */
+function restartEvent(at, router, blind) {
+  const around = blind.find((b) => b.from - 300 <= at && at <= b.to + 300);
+  return { text: "Router restarted", id: router.boot, kind: "restart", at, from: around ? Math.min(around.from, at) : at, to: around?.to ?? at, around };
+}
+
+/** When the default route was away from the usual line. */
+function awayRuns(routes, lines) {
   // The route held the longest is the usual one; leaving it without a failure is still news.
   const held = new Map();
   for (const r of routes) held.set(r.s, (held.get(r.s) ?? 0) + r.to - r.from);
   const usual = [...held].sort((x, y) => y[1] - x[1])[0]?.[0];
   const away = runs(routes, (x) => (x.s !== usual && lines.some((l) => l.id === x.s) ? x.s : null), (_, b) => b);
-  const physical = lines.filter((l) => !l.vpn);
-  for (const l of lines) {
-    for (const o of l.outages) {
-      if (explained(o.from) && o.to < now) continue;
-      events.push({ text: o.to < now ? TROUBLE[o.value].log : TROUBLE[o.value].state, name: l.name, id: l.entity, line: l, kind: "line", from: o.from, to: ended(o.to) });
-    }
-    for (const at of l.reconnects) {
-      const near = (list, room) => list.some((x) => at >= x.from - room && at <= x.to + room);
-      const carried = l.vpn && physical.some((p) => near(p.outages, 360) || p.reconnects.some((x) => Math.abs(x - at) < 360));
-      if (!explained(at) && !near(l.outages, 180) && !carried) {
-        const gone = l.id === usual ? away.find((m) => at >= m.from - 180 && at <= m.to + 180) : null;
-        events.push({ text: "Reconnected", name: l.name, id: l.entity, line: l, kind: "reconnect", from: gone?.from ?? at, to: gone?.to ?? at });
-      }
-    }
+  return { usual, away };
+}
+
+const near = (list, at, room) => list.some((x) => at >= x.from - room && at <= x.to + room);
+
+/** A reconnect that no outage, restart or the provider underneath already tells. */
+function newsworthy(line, at, { physical, explained }) {
+  const carried = line.vpn && physical.some((p) => near(p.outages, at, 360) || p.reconnects.some((x) => Math.abs(x - at) < 360));
+  return !explained(at) && !near(line.outages, at, 180) && !carried;
+}
+
+function lineEvents(line, context) {
+  const { now, explained, usual, away } = context;
+  const events = [];
+  const tell = (text, kind, from, to) => events.push({ text, name: line.name, id: line.entity, line, kind, from, to });
+  for (const o of line.outages) {
+    if (explained(o.from) && o.to < now) continue;
+    const over = o.to < now;
+    tell(over ? TROUBLE[o.value].log : TROUBLE[o.value].state, "line", o.from, over ? o.to : null);
   }
+  for (const at of line.reconnects.filter((x) => newsworthy(line, x, context))) {
+    const gone = line.id === usual ? away.find((m) => at >= m.from - 180 && at <= m.to + 180) : null;
+    tell("Reconnected", "reconnect", gone?.from ?? at, gone?.to ?? at);
+  }
+  return events;
+}
+
+function portEvents(router, hass, history, now, explained) {
+  return router.ports.flatMap((id) => {
+    const label = hass.states[id].attributes.label;
+    const seen = segments(id, hass, history, now);
+    const since = seen[0]?.from ?? 0;
+    // An empty socket is not a problem: only a link that was there can be lost.
+    return runs(seen, (x) => x.s === "down").filter((p) => p.from > since && !explained(p.from))
+      .map((p) => ({ text: `Port ${label} lost its link`, id, kind: "port", from: p.from, to: p.to }));
+  });
+}
+
+/** Everything that went wrong, newest first; one cause is told once. */
+function collect(router, lines, routes, hass, history, now, config) {
+  const restarts = router.boot ? starts(router.boot, hass, history, now) : [];
+  const blind = router.observation
+    ? runs(segments(router.observation, hass, history, now), (x) => x.s === "unreachable") : [];
+  const events = restarts.map((at) => restartEvent(at, router, blind));
+  const explained = (at) => events.some((e) => e.kind === "restart" && at >= e.from - 180 && at <= e.to + 360);
+  for (const b of blind) {
+    if (!events.some((e) => e.around === b)) events.push({ text: "Router not answering", id: router.observation, kind: "blind", from: b.from, to: b.to >= now ? null : b.to });
+  }
+  const { usual, away } = awayRuns(routes, lines);
+  const context = { now, explained, usual, away, physical: lines.filter((l) => !l.vpn) };
+  for (const l of lines) events.push(...lineEvents(l, context));
   for (const m of away) {
     if (explained(m.from) || events.some((e) => e.from - 300 <= m.to && (e.to ?? now) + 300 >= m.from)) continue;
     const to = lines.find((l) => l.id === m.value);
     events.push({ text: "Traffic moved here", name: to.name, id: to.entity, kind: "move", from: m.from, to: m.to });
   }
-  if (shows(config, "ports")) {
-    for (const id of router.ports) {
-      const label = hass.states[id].attributes.label;
-      const seen = segments(id, hass, history, now);
-      for (const p of runs(seen, (x) => x.s === "down")) {
-        // An empty socket is not a problem: only a link that was there can be lost.
-        if (p.from > (seen[0]?.from ?? 0) && !explained(p.from)) events.push({ text: `Port ${label} lost its link`, id, kind: "port", from: p.from, to: p.to });
-      }
-    }
-  }
-  return { restarts, blind, events: events.sort((x, y) => y.from - x.from) };
+  if (shows(config, "ports")) events.push(...portEvents(router, hass, history, now, explained));
+  events.sort((x, y) => y.from - x.from);
+  return { restarts, blind, events };
 }
 
 // --------------------------------------------------------------------- words
@@ -352,8 +401,14 @@ function explain(line, from, start, now, lines, extra) {
   if (line.problem === "address") return `${line.name} has had no address for ${t}. The port is fine, so it’s likely the provider.`;
   if (line.problem === "internet") return `${line.name} has had no internet for ${t}. Its port and address are fine, so it’s likely the provider.`;
   const to = extra?.moved ? lines.find((l) => l.id === extra.to) : null;
-  return `${line.name} has been down for ${t}.${to ? ` Its ${plural(extra.moved, "device")} now use ${to.name}${to.vpn ? "" : " without VPN"}.` : ""}`;
+  const down = `${line.name} has been down for ${t}.`;
+  if (!to) return down;
+  const bare = to.vpn ? "" : " without VPN";
+  return `${down} Its ${plural(extra.moved, "device")} now use ${to.name}${bare}.`;
 }
+
+/** ", 2 h long" for what took ten minutes or more. */
+const lasting = (seconds) => (seconds >= 600 ? `, ${span(seconds / 60)} long` : "");
 
 /** One sentence about the last 24 hours when everything works now. */
 function recall(events, hass, now) {
@@ -369,7 +424,7 @@ function recall(events, hass, now) {
   const count = plural(past.length, longest < 600 ? "short problem" : "problem");
   if (past.length > 1 && !oneDay) return { tone: "warn", text: `${count} in 24 h, the last one at ${clock(past[0].from, hass)}.` };
   if (past.length > 1) return { tone: "warn", text: `${count}${day}, ${clock(first, hass)}–${clock(last, hass)}. None since.` };
-  return { tone: "warn", text: `${count}${day} at ${clock(first, hass)}${longest >= 600 ? `, ${span(longest / 60)} long` : ""}. None since.` };
+  return { tone: "warn", text: `${count}${day} at ${clock(first, hass)}${lasting(longest)}. None since.` };
 }
 
 const weekday = (at) => new Date(at * 1000).toLocaleDateString("en", { weekday: "short" });
@@ -383,13 +438,22 @@ function recallWeek(events, days, hass) {
   const longest = past.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a));
   const length = longest.to - longest.from;
   const count = `${plural(past.length, length < 600 ? "short problem" : "problem")} ${period}`;
-  if (past.length === 1) return { tone: "warn", text: `${count}, ${dated(past[0].from, hass)}${length < 600 ? "" : `, ${span(length / 60)} long`}.` };
+  if (past.length === 1) return { tone: "warn", text: `${count}, ${dated(past[0].from, hass)}${lasting(length)}.` };
   if (length >= 600) return { tone: "warn", text: `${count}, the longest ${span(length / 60)} on ${weekday(longest.from)}.` };
   const counts = new Map();
   for (const e of past) counts.set(weekday(e.from), (counts.get(weekday(e.from)) ?? 0) + 1);
   const [day, most] = [...counts].sort((a, b) => b[1] - a[1])[0];
-  if (most > 2) return { tone: "warn", text: `${count}, ${most === past.length ? "all" : `${most} of them`} on ${day}.` };
+  const share = most === past.length ? "all" : [most, "of them"].join(" ");
+  if (most > 2) return { tone: "warn", text: `${count}, ${share} on ${day}.` };
   return { tone: "warn", text: `${count}, last ${dated(past[0].from, hass)}.` };
+}
+
+function faultStatus(faults, top) {
+  const [main] = faults;
+  if (main === top) return "On backup";
+  if (faults.length > 1) return `${faults.length} lines down`;
+  if (!main.vpn) return "One line down";
+  return main.kind === "cmap" ? "Tunnel down" : "VPN down";
 }
 
 function verdict(lines, hass, extras, events, history, now, start) {
@@ -400,13 +464,9 @@ function verdict(lines, hass, extras, events, history, now, start) {
   if (wan.length && wan.every((l) => l.problem)) return { status: "No internet", tone: "bad", say: told(wan[0]), level: "bad" };
   if (lines.length && lines.every((l) => l.problem === undefined)) return { status: "No data", tone: "dim", say: "", level: "warn" };
   if (faults.length) {
-    const [main] = faults;
-    let status = "One line down";
-    if (faults.length > 1) status = `${faults.length} lines down`;
-    else if (main.vpn) status = main.kind === "cmap" ? "Tunnel down" : "VPN down";
-    if (main === wan[0]) status = "On backup";
-    const more = faults.length > 1 ? ` Also down: ${faults.slice(1).map((l) => l.name).join(", ")}.` : "";
-    return { status, tone: "warn", say: told(main) + more, level: "bad" };
+    const others = faults.slice(1).map((l) => l.name).join(", ");
+    const more = others ? ` Also down: ${others}.` : "";
+    return { status: faultStatus(faults, wan[0]), tone: "warn", say: told(faults[0]) + more, level: "bad" };
   }
   const past = history ? recall(events, hass, now) : { tone: "ok", text: "" };
   return { status: "Online", tone: "ok", say: past.text, level: past.tone };
@@ -459,6 +519,134 @@ function details(l, row, day, back, hass) {
   return { facts, last: last ? `Last problem: ${last.text.toLowerCase()}, ${dated(last.from, hass)}` : "" };
 }
 
+function readLines(router, hass, config, history, now, fresh, routes, more) {
+  const route = hass.states[router.route];
+  const lines = router.lines.map((p) => readLine(p, hass, config, history, now, fresh)).sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
+  lines.filter((l) => l.kind === "wan").forEach((l, i) => { l.role = i ? `Backup ${i}` : "Primary"; });
+  for (const l of lines) {
+    l.used = usage(l, routes, hass, history, now);
+    l.route ||= fresh && route?.state === l.id;
+    l.active = l.kind === "wan" && (l.route || more(l).devices > 0 || overlaps(l.used, now - HOUR, now + 1));
+  }
+  // A provider that carries a VPN works as hard as one that serves devices itself.
+  for (const l of lines.filter((x) => x.problem === null && x.vpn)) {
+    const below = more(l).via ?? (l.route ? route?.attributes?.provider_id : null);
+    l.below = lines.find((x) => x.id === below && !x.vpn);
+    if (l.below && l.active) l.below.active = l.below.carries = true;
+  }
+  return lines;
+}
+
+function stateWord(l) {
+  if (l.problem === "off") return "Off";
+  if (l.problem) return TROUBLE[l.problem].state;
+  if (l.problem !== null) return "Unknown";
+  if (l.active) return "In use";
+  return l.vpn ? "Connected" : "Ready";
+}
+
+function rowTone(l) {
+  if (l.problem === null) return l.vpn || l.active ? "live" : "calm";
+  if (l.problem === "off" || l.quiet) return "off";
+  return l.problem ? "bad" : "dim";
+}
+
+/** "5 devices + VPN": who a working line serves. */
+const served = (devices, carries) => [devices > 0 && plural(devices, "device"), carries && "VPN"].filter(Boolean).join(" + ");
+
+/** Speed, uptime and address: only a working line has them. */
+function liveFacts(l, hass, now) {
+  if (l.problem !== null) return { speed: null, uptime: "", address: "" };
+  const session = Date.parse(hass.states[l.session]?.state) / 1000;
+  return {
+    speed: l.down ? [rate(l.down, hass), rate(l.up, hass)] : null,
+    uptime: session ? span((now - session) / 60) : "",
+    address: l.address ?? "",
+  };
+}
+
+const barHeights = (bytes, letters, peak) => bytes.map((x, i) => ("aw".includes(letters[i]) ? Math.max(LOW, Math.round(HIGH * Math.sqrt(x / peak))) : LOW));
+
+/** What one line says: `c` is what all rows share. */
+function lineRow(l, c) {
+  const x = c.more(l);
+  const ok = l.problem === null;
+  const part = c.flow > BUSY ? ` ${Math.round(((rate(l.down, c.hass) ?? 0) / c.flow) * 100)}%` : "";
+  const bytes = shows(c.config, "traffic") && l.problem !== "off" ? c.drawn.get(l) : null;
+  const letters = c.letters(l);
+  return {
+    id: l.entity, own: true, name: l.name, icon: l.icon, vpn: l.vpn, type: l.type, role: l.role ?? "", route: ok && l.route, hidden: l.hidden,
+    state: stateWord(l), tone: rowTone(l),
+    chain: l.problem && !l.quiet ? CHAINS[l.problem] : undefined, share: ok && x.shared ? `Balanced${part}` : "",
+    devices: ok ? served(x.devices, l.carries) : "",
+    via: l.below ? `via ${l.below.role}` : "",
+    cells: letters, traffic: bytes && total(bytes) >= STEP ? `${amount(total(bytes))} in ${c.period}` : "",
+    bars: bytes ? barHeights(bytes, letters, c.peak) : null,
+    ...liveFacts(l, c.hass, c.now), errors: x.errors ?? null, more: null,
+  };
+}
+
+function tunnelRow(t, router) {
+  const up = t.up ?? null;
+  return { id: t.entity_id ?? router.route ?? router.observation, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false,
+    state: { true: "Connected", false: "No answer", null: "Off" }[up], tone: { true: "live", false: "bad", null: "off" }[up],
+    share: "", devices: "", via: "", cells: "", bars: null, traffic: "", speed: null, uptime: "", address: "", errors: null, more: null };
+}
+
+/** The verdict of a card whose router is not answering. */
+function stale(observation, since, now) {
+  const silent = {
+    unreachable: `The router has not answered for ${span((now - since) / 60)}. It may be off or restarting.`,
+    delayed: "The last answer from the router was incomplete.",
+  }[observation];
+  return { status: "No data", tone: "dim", level: "warn", say: silent ?? "Home Assistant is not connected to the router." };
+}
+
+function eventLength(e) {
+  if (e.to === null) return "Now";
+  return e.to - e.from >= 30 ? span((e.to - e.from) / 60) : "";
+}
+
+/** A router without the observation sensor is taken at its word. */
+const answering = (router, observation) => !router.observation || observation === "current" || observation === undefined;
+
+const volumesOf = (lines, hass, history, now) => new Map(lines.map((l) => [l, history ? volume(l, hass, history, parts(now, false)) : null]));
+
+function todayCells(history, restarts, blind, now, strip) {
+  return (l) => (history ? cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip) : "");
+}
+
+/** The 24 h / 7 days switch needs a past and a timeline to change. */
+const canSwitch = (history, config) => Boolean(history) && shows(config, "week") && shows(config, "timeline") && !shows(config, "short");
+
+function markQuiet(lines, past, start) {
+  const top = lines.find((l) => !l.vpn && l.problem !== "off");
+  for (const l of lines) {
+    // Down for the whole day is how things are, unless it is the main line or the only one left.
+    l.quiet = Boolean(past && l.problem && l !== top && l.outages.at(-1)?.from <= start);
+  }
+}
+
+/** The sentence at the top, after the week view and a silent router had their say. */
+function conclude({ lines, hass, extras, told, history, now, start, past, silent }) {
+  const result = verdict(lines, hass, extras, told, history, now, start);
+  // The week tells the past; what is wrong now stays the same in both views.
+  if (past && result.status === "Online") {
+    const week = recallWeek(past.events, past.days, hass);
+    Object.assign(result, { say: week.text, level: week.tone });
+  }
+  return silent ? Object.assign(result, silent) : result;
+}
+
+/** The problem list and the time marks under the strips, for the day or the week drawn. */
+function timeAxis(events, strip, week, start, hass) {
+  const when = week ? (e) => dated(Math.max(e.from, strip[0][0]), hass) : (e) => clock(Math.max(e.from, start), hass);
+  return {
+    events: events.map((e) => ({ id: e.id, text: e.text, name: e.name, now: e.to === null, time: when(e), length: eventLength(e) })),
+    axis: week ? Array.from({ length: DAYS }, (_, i) => weekday(strip[i * 4][0])) : [0, 6, 12, 18].map((i) => clock(strip[i][0], hass)),
+  };
+}
+
 /**
  * Everything the card says. `history` maps entities to recorded rows of the last
  * `days`, `extras` are the integration's own details; the card works without
@@ -468,97 +656,51 @@ export function model(router, hass, { config = {}, extras = null, history: recor
   if (!router) return null;
   const now = ms / 1000;
   const start = now - CELLS * HOUR;
-  const history = recorded && days > 1 ? cut(recorded, start) : recorded;
+  const long = Boolean(recorded) && days > 1;
+  const history = long ? cut(recorded, start) : recorded;
   const observation = hass.states[router.observation]?.state;
-  const fresh = !router.observation || observation === "current" || observation === undefined;
+  const fresh = answering(router, observation);
   const routes = router.route ? segments(router.route, hass, history, now) : [];
-  const route = hass.states[router.route];
-  const lines = router.lines.map((p) => readLine(p, hass, config, history, now, fresh)).sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
-  lines.filter((l) => l.kind === "wan").forEach((l, i) => { l.role = i ? `Backup ${i}` : "Primary"; });
   const more = (l) => extras?.lines?.[l.id] ?? {};
-  for (const l of lines) {
-    l.used = usage(l, routes, hass, history, now);
-    l.route ||= fresh && route?.state === l.id;
-    l.active = l.kind === "wan" && (l.route || more(l).devices > 0 || overlaps(l.used, now - HOUR, now + 1));
-  }
-  const working = lines.filter((l) => l.problem === null);
-  // A provider that carries a VPN works as hard as one that serves devices itself.
-  for (const l of working.filter((x) => x.vpn)) {
-    const below = more(l).via ?? (l.route ? route?.attributes?.provider_id : null);
-    l.below = lines.find((x) => x.id === below && !x.vpn);
-    if (l.below && l.active) l.below.active = l.below.carries = true;
-  }
-  const top = lines.find((l) => !l.vpn && l.problem !== "off");
-  for (const l of lines) {
-    // Down for the whole day is how things are, unless it is the main line or the only one left.
-    l.quiet = Boolean(history && l.problem && l !== top && l.outages.at(-1)?.from <= start);
-  }
+  const lines = readLines(router, hass, config, history, now, fresh, routes, more);
+  markQuiet(lines, history, start);
   const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
-  const back = recorded && days > 1 && (view.week || view.open) ? lookBack(router, hass, config, recorded, now, lines) : null;
-  const switchable = Boolean(history) && shows(config, "week") && shows(config, "timeline") && !shows(config, "short");
+  const back = long && (view.week || view.open) ? lookBack(router, hass, config, recorded, now, lines) : null;
+  const switchable = canSwitch(history, config);
   const week = switchable && view.week && back !== null;
   const strip = week ? back.strip : parts(now, false);
-  const volumes = new Map(lines.map((l) => [l, history ? volume(l, hass, history, parts(now, false)) : null]));
-  const drawn = new Map(lines.map((l) => [l, week ? back.lines.get(l.entity).volume : volumes.get(l)]));
-  const peak = Math.max(FULL, ...[...drawn.values()].flatMap((list) => list ?? []));
+  const volumes = volumesOf(lines, hass, history, now);
+  const drawn = week ? new Map(lines.map((l) => [l, back.lines.get(l.entity).volume])) : volumes;
+  const today = todayCells(history, restarts, blind, now, strip);
   const shared = lines.filter((l) => l.problem === null && more(l).shared);
-  const flow = shared.reduce((sum, l) => sum + (rate(l.down, hass) ?? 0), 0);
+  const context = {
+    hass, config, now, more, drawn,
+    period: week ? "7 days" : "24 h",
+    peak: Math.max(FULL, ...[...drawn.values()].flatMap((list) => list ?? [])),
+    flow: shared.reduce((sum, l) => sum + (rate(l.down, hass) ?? 0), 0),
+    letters: week ? (l) => back.lines.get(l.entity).cells : today,
+  };
   const rows = lines.map((l) => {
-    const x = more(l);
-    const ok = l.problem === null;
-    const word = l.vpn ? (l.active ? "In use" : "Connected") : l.active ? "In use" : "Ready";
-    const part = flow > BUSY ? ` ${Math.round(((rate(l.down, hass) ?? 0) / flow) * 100)}%` : "";
-    const session = Date.parse(hass.states[l.session]?.state) / 1000;
-    const bytes = shows(config, "traffic") && l.problem !== "off" ? drawn.get(l) : null;
-    const letters = !history ? "" : week ? back.lines.get(l.entity).cells : cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip);
-    const row = {
-      id: l.entity, own: true, name: l.name, icon: l.icon, vpn: l.vpn, type: l.type, role: l.role ?? "", route: ok && l.route, hidden: l.hidden,
-      state: ok ? word : l.problem === "off" ? "Off" : l.problem ? TROUBLE[l.problem].state : "Unknown",
-      tone: ok ? (l.vpn || l.active ? "live" : "calm") : l.problem === "off" || l.quiet ? "off" : l.problem ? "bad" : "dim",
-      chain: l.problem && !l.quiet ? CHAINS[l.problem] : undefined, share: ok && x.shared ? `Balanced${part}` : "",
-      devices: !ok || !(x.devices > 0 || l.carries) ? "" : [x.devices > 0 && plural(x.devices, "device"), l.carries && "VPN"].filter(Boolean).join(" + "),
-      via: l.below ? `via ${l.below.role}` : "",
-      cells: letters, traffic: bytes && total(bytes) >= STEP ? `${amount(total(bytes))} in ${week ? "7 days" : "24 h"}` : "",
-      bars: bytes ? bytes.map((x, i) => ("aw".includes(letters[i]) ? Math.max(LOW, Math.round(HIGH * Math.sqrt(x / peak))) : LOW)) : null,
-      speed: ok && l.down ? [rate(l.down, hass), rate(l.up, hass)] : null, uptime: ok && session ? span((now - session) / 60) : "",
-      address: ok ? l.address ?? "" : "", errors: x.errors ?? null, more: null,
-    };
+    const row = lineRow(l, context);
     if (shows(config, "expand") && view.open === l.entity) row.more = details(l, row, volumes.get(l), back, hass);
     return row;
   });
-  for (const t of extras?.tunnels ?? []) {
-    const state = { true: "Connected", false: "No answer", null: "Off" }[t.up ?? null];
-    rows.push({ id: t.entity_id ?? router.route ?? router.observation, name: t.name, icon: "shield", vpn: true, type: vpnType(t.type) ?? t.type, role: "", route: false, state,
-      tone: { true: "live", false: "bad", null: "off" }[t.up ?? null], share: "", devices: "", via: "", cells: "", bars: null, traffic: "", speed: null, uptime: "", address: "", errors: null, more: null });
-  }
+  rows.push(...(extras?.tunnels ?? []).map((t) => tunnelRow(t, router)));
   const told = recent(events, lines, now, start);
-  const result = verdict(lines, hass, extras, told, history, now, start);
-  // The week tells the past; what is wrong now stays the same in both views.
-  if (week && result.status === "Online") {
-    const past = recallWeek(back.events, back.days, hass);
-    Object.assign(result, { say: past.text, level: past.tone });
-  }
-  if (!fresh) {
-    const since = blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
-    Object.assign(result, { status: "No data", tone: "dim", level: "warn",
-      say: observation === "unreachable" ? `The router has not answered for ${span((now - since) / 60)}. It may be off or restarting.`
-        : observation === "delayed" ? "The last answer from the router was incomplete." : "Home Assistant is not connected to the router." });
-  }
+  const lost = () => blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
+  const result = conclude({ lines, hass, extras, told, history, now, start, past: week ? back : null, silent: fresh ? null : stale(observation, lost(), now) });
   const shown = rows.filter((l) => !l.hidden);
   return {
     name: config.name || extras?.site || router.name, id: router.route ?? router.observation, ...result,
     wan: shown.filter((l) => !l.vpn), vpn: shows(config, "vpn") ? shown.filter((l) => l.vpn) : [],
     week, switchable, asked: Boolean(view.week), unfold: Boolean(view.unfold),
-    events: (week ? back.events : told).map((e) => ({ id: e.id, text: e.text, name: e.name, now: e.to === null,
-      time: week ? dated(Math.max(e.from, strip[0][0]), hass) : clock(Math.max(e.from, start), hass),
-      length: e.to === null ? "Now" : e.to - e.from >= 30 ? span((e.to - e.from) / 60) : "" })),
-    axis: week ? Array.from({ length: DAYS }, (_, i) => weekday(strip[i * 4][0])) : [0, 6, 12, 18].map((i) => clock(strip[i][0], hass)),
+    ...timeAxis(week ? back.events : told, strip, week, start, hass),
   };
 }
 
 // -------------------------------------------------------------------- markup
 
-const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.codePointAt(0)};`);
 const svg = (body) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${body}</svg>`;
 const ICONS = {
   shield: svg('<path d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.7-7-5.4-7-10V6z"/><path d="M9.2 12l2 2 3.6-3.8"/>'),
@@ -570,96 +712,186 @@ const EVENTS_SHOWN = 5;
 
 const megabits = (value) => {
   const m = (value ?? 0) / 1e6;
-  return m >= 9.95 ? String(Math.round(m)) : m.toFixed(m >= 0.05 ? 1 : m > 0.005 ? 2 : 0);
+  if (m >= 9.95) return String(Math.round(m));
+  if (m >= 0.05) return m.toFixed(1);
+  return m.toFixed(m > 0.005 ? 2 : 0);
 };
 
-const chainMarkup = (chain) => `<div class="chain">${["Port", "Address", "Internet"].map((name, i) => `${
-  i ? `<u class="${{ ok: "ok", no: "cut" }[chain[i]] ?? ""}"></u>` : ""}<span class="${chain[i]}"><i></i>${name}</span>`).join("")}</div>`;
+const LINKS = { ok: "ok", no: "cut" };
+function chainStep(chain, name, i) {
+  const link = i ? `<u class="${LINKS[chain[i]] ?? ""}"></u>` : "";
+  return `${link}<span class="${chain[i]}"><i></i>${name}</span>`;
+}
+function chainMarkup(chain) {
+  const steps = ["Port", "Address", "Internet"].map((name, i) => chainStep(chain, name, i)).join("");
+  return `<div class="chain">${steps}</div>`;
+}
+
+function cellsLabel(text, week) {
+  if (/^[nf]+$/.test(text)) return "no data";
+  const groups = week ? text.match(/.{4}/g) : [...text];
+  const count = groups.filter((part) => /[wd]/.test(part)).length;
+  if (!count) return "no problems";
+  return week ? `problems on ${plural(count, "day")}` : `problems in ${plural(count, "hour")}`;
+}
+
+function cellMarkup(letter, height) {
+  const style = height && height !== LOW ? ` style="height:${height}px"` : "";
+  return `<i class="${letter}"${style}></i>`;
+}
+
+/** Four parts of a day stand together. */
+function byDay(bits) {
+  return Array.from({ length: bits.length / 4 }, (_, i) => ["<span>", ...bits.slice(i * 4, i * 4 + 4), "</span>"].join(""));
+}
 
 function cellsMarkup({ cells: text, bars }, week) {
-  const bad = (part) => /[wd]/.test(part);
-  const groups = week ? text.match(/.{4}/g) : [...text];
-  const count = groups.filter(bad).length;
-  const label = /^[nf]+$/.test(text) ? "no data" : count ? `problems ${week ? "on" : "in"} ${plural(count, week ? "day" : "hour")}` : "no problems";
-  const bits = [...text].map((c, i) => `<i class="${c}"${bars && bars[i] !== LOW ? ` style="height:${bars[i]}px"` : ""}></i>`);
-  const drawn = week ? groups.map((_, i) => `<span>${bits.slice(i * 4, i * 4 + 4).join("")}</span>`) : bits;
-  return `<div class="cells${week ? " week" : ""}" role="img" aria-label="Last ${week ? "7 days" : "24 hours"}: ${label}">${drawn.join("")}</div>`;
+  const bits = [...text].map((c, i) => cellMarkup(c, bars?.[i]));
+  const drawn = (week ? byDay(bits) : bits).join("");
+  const [kind, period] = week ? [" week", "7 days"] : ["", "24 hours"];
+  return `<div class="cells${kind}" role="img" aria-label="Last ${period}: ${cellsLabel(text, week)}">${drawn}</div>`;
 }
 
 const CHEVRON = '<svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
 
+const factMarkup = ([name, value]) => `<div class="fact"><span>${name}</span><span>${esc(value)}</span></div>`;
+
 function moreMarkup(l) {
   const { facts, last } = l.more;
-  return `<div class="more">${facts.map(([name, value]) => `<div class="fact"><span>${name}</span><span>${esc(value)}</span></div>`).join("")}${
-    last ? `<div class="last">${esc(last)}</div>` : ""}<button type="button" class="link" data-id="${esc(l.id)}">Open in Home Assistant</button></div>`;
+  const rows = facts.map(factMarkup).join("");
+  const problem = last ? `<div class="last">${esc(last)}</div>` : "";
+  return `<div class="more">${rows}${problem}<button type="button" class="link" data-id="${esc(l.id)}">Open in Home Assistant</button></div>`;
 }
 
 /** Tapping a line opens it in place, or its entity where there is nothing more to show. */
-const target = (l, config) => (shows(config, "expand") && l.own ? `data-open="${esc(l.id)}" aria-expanded="${Boolean(l.more)}"` : `data-id="${esc(l.id)}"`);
+function target(l, config) {
+  const id = esc(l.id);
+  return shows(config, "expand") && l.own ? `data-open="${id}" aria-expanded="${Boolean(l.more)}"` : `data-id="${id}"`;
+}
 
 // Long names wrap between words; a phone number stays in one piece.
 const words = (text) => text.split(" ").map((word) => `<span class="word">${esc(word)}</span>`).join(" ");
 
-function rowMarkup(l, config, week) {
+/** One row of small print; the first item of a row with a tag position stands out. */
+function subMarkup(list, tag = "") {
+  if (!list.length && !tag) return "";
+  const items = list.map((t, i) => (i || tag === null ? esc(t) : ["<b>", esc(t), "</b>"].join(""))).join(" · ");
+  return `<div class="sub"><span>${items}</span>${tag ?? ""}</div>`;
+}
+
+/** The figures chosen in the card settings. */
+function chosenFacts(l, config) {
+  if (l.more) return "";
+  const facts = [
+    shows(config, "speed") && l.speed && `↓ ${megabits(l.speed[0])} ↑ ${megabits(l.speed[1])} Mbit/s`,
+    shows(config, "uptime") && l.uptime && `Up ${l.uptime}`,
+    shows(config, "address") && l.address,
+    shows(config, "errors") && l.errors !== null && plural(l.errors, "error"),
+  ].filter(Boolean);
+  const items = facts.map((t) => ["<span>", esc(t), "</span>"].join("")).join("");
+  return items && `<div class="det">${items}</div>`;
+}
+
+function usageMarkup(l) {
   const traffic = l.more ? "" : l.traffic;
   // Use and traffic take a second row where the first is full: under a VPN and beside the route.
   const below = l.vpn ? Boolean(l.devices || l.via) : Boolean(l.route && (traffic || l.share));
   const use = [l.devices, l.via, traffic].filter(Boolean);
   const first = [l.type, l.role, l.share, ...(below ? [] : use)].filter(Boolean);
   const second = below ? use : [];
-  const facts = l.more ? [] : [shows(config, "speed") && l.speed && `↓ ${megabits(l.speed[0])} ↑ ${megabits(l.speed[1])} Mbit/s`,
-    shows(config, "uptime") && l.uptime && `Up ${l.uptime}`, shows(config, "address") && l.address,
-    shows(config, "errors") && l.errors !== null && plural(l.errors, "error")].filter(Boolean);
-  const sub = (list, tag = "") => (list.length || tag ? `<div class="sub"><span>${list.map((t, i) => (i || tag === null ? esc(t) : `<b>${esc(t)}</b>`)).join(" · ")}</span>${tag ?? ""}</div>` : "");
-  return `<div class="line ${l.tone}"><button type="button" class="row" ${target(l, config)}><div class="tile">${ICONS[l.icon]}</div><div class="body"><div class="top"><div>${words(l.name)}</div><em>${l.state}</em></div>${
-    sub(first, l.route ? "<mark>Default route</mark>" : "")}${sub(second, second.length ? null : "")}${l.chain ? chainMarkup(l.chain) : ""}${
-    facts.length ? `<div class="det">${facts.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}${
-    shows(config, "timeline") && l.cells ? cellsMarkup(l, week) : ""}</div></button>${l.more ? moreMarkup(l) : ""}</div>`;
+  return subMarkup(first, l.route ? "<mark>Default route</mark>" : "") + subMarkup(second, second.length ? null : "");
 }
 
-const chipMarkup = (l, config) => `<div class="line chip ${l.tone}"><button type="button" class="row" ${target(l, config)}>${ICONS[l.icon]}<div>${words(l.name)}</div><em>${
-  esc((l.tone === "live" && l.devices) || l.state)}</em></button></div>`;
+function rowMarkup(l, config, week) {
+  const chain = l.chain ? chainMarkup(l.chain) : "";
+  const timeline = shows(config, "timeline") && l.cells ? cellsMarkup(l, week) : "";
+  const top = `<div class="top"><div>${words(l.name)}</div><em>${l.state}</em></div>`;
+  const body = [top, usageMarkup(l), chain, chosenFacts(l, config), timeline].join("");
+  const more = l.more ? moreMarkup(l) : "";
+  return `<div class="line ${l.tone}"><button type="button" class="row" ${target(l, config)}><div class="tile">${ICONS[l.icon]}</div><div class="body">${body}</div></button>${more}</div>`;
+}
+
+function chipMarkup(l, config) {
+  const label = esc((l.tone === "live" && l.devices) || l.state);
+  return `<div class="line chip ${l.tone}"><button type="button" class="row" ${target(l, config)}>${ICONS[l.icon]}<div>${words(l.name)}</div><em>${label}</em></button></div>`;
+}
 
 /** Lines switched off on purpose take one row until it is tapped. */
 function foldMarkup(off, open, draw) {
   if (!off.length) return "";
   const what = plural(off.length, off[0].vpn ? "VPN" : "line");
-  const title = open ? `Hide ${what}` : `${what} ${off.length === 1 ? "is" : "are"} off: ${off.map((l) => l.name).join(", ")}`;
+  const verb = off.length === 1 ? "is" : "are";
+  const names = off.map((l) => l.name).join(", ");
+  const title = open ? `Hide ${what}` : `${what} ${verb} off: ${names}`;
   const row = `<button type="button" class="fold" data-fold="1" aria-expanded="${open}"><div>${words(title)}</div>${CHEVRON}</button>`;
   return open ? off.map(draw).join("") + row : row;
+}
+
+function eventMarkup(e) {
+  const state = e.now ? " now" : "";
+  const name = e.name ? `<small>${esc(e.name)}</small>` : "";
+  return `<button type="button" class="event${state}" data-id="${esc(e.id)}"><time>${esc(e.time)}</time><span>${esc(e.text)}${name}</span><em>${e.length}</em></button>`;
 }
 
 function logMarkup(events, week) {
   if (!events.length) return "";
   const rest = events.length - EVENTS_SHOWN;
-  return `<div class="log${week ? " week" : ""}"><div class="cap">${week ? "Problems in 7 days" : "Last problems"}</div>${events.slice(0, EVENTS_SHOWN).map((e) => `<button type="button" class="event${e.now ? " now" : ""}" data-id="${esc(e.id)}"><time>${
-    esc(e.time)}</time><span>${esc(e.text)}${e.name ? `<small>${esc(e.name)}</small>` : ""}</span><em>${e.length}</em></button>`).join("")}${
-    rest > 0 ? `<div class="cap">and ${rest} more</div>` : ""}</div>`;
+  const [kind, title] = week ? [" week", "Problems in 7 days"] : ["", "Last problems"];
+  const rows = events.slice(0, EVENTS_SHOWN).map(eventMarkup).join("");
+  const older = rest > 0 ? `<div class="cap">and ${rest} more</div>` : "";
+  return `<div class="log${kind}"><div class="cap">${title}</div>${rows}${older}</div>`;
 }
 
-const axisMarkup = (m) => `<div class="axis${m.week ? " week" : ""}">${m.axis.map((t) => `<span>${esc(t)}</span>`).join("")}${m.week ? "" : "<span>Now</span>"}</div>`;
+function axisMarkup(m) {
+  const marks = m.axis.map((t) => ["<span>", esc(t), "</span>"].join("")).join("");
+  const [kind, end] = m.week ? [" week", ""] : ["", "<span>Now</span>"];
+  return `<div class="axis${kind}">${marks}${end}</div>`;
+}
 
-const switchMarkup = (m) => (m.switchable ? `<div class="switch" role="group" aria-label="Period">${[[1, "24 h"], [DAYS, "7 days"]].map(([days, text]) => `<button type="button" data-days="${
-  days}" aria-pressed="${m.asked === days > 1}">${text}</button>`).join("")}</div>` : "");
+function switchMarkup(m) {
+  if (!m.switchable) return "";
+  const button = ([days, text]) => `<button type="button" data-days="${days}" aria-pressed="${m.asked === days > 1}">${text}</button>`;
+  const buttons = [[1, "24 h"], [DAYS, "7 days"]].map(button).join("");
+  return `<div class="switch" role="group" aria-label="Period">${buttons}</div>`;
+}
+
+function headMarkup(m) {
+  const say = m.say ? `<div class="say ${m.level}">${esc(m.say)}</div>` : "";
+  return `<button type="button" class="head" data-id="${esc(m.id)}"><b>${esc(m.name)}</b><strong class="${m.tone}">${m.status}</strong></button>${say}`;
+}
+
+/** The short card: names only, except what is broken or opened. */
+function shortMarkup(m, config, { draw, on, off, strips }) {
+  const all = [...m.wan, ...m.vpn];
+  const full = on(all).filter((l) => l.tone === "bad" || l.more);
+  const rows = full.map(draw).join("");
+  const axis = strips(full) ? axisMarkup(m) : "";
+  const chips = on(all).filter((l) => !full.includes(l)).map((l) => chipMarkup(l, config)).join("");
+  const folded = [m.wan, m.vpn].map((list) => foldMarkup(off(list), m.unfold, draw)).join("");
+  return `<div class="short">${rows}${axis}${chips}${folded}</div>`;
+}
 
 export function markup(m, config) {
   if (!m) return '<div class="empty">No Keenetic router found. Add one in the Keenetic Router Pro integration, or choose another one in the card settings.</div>';
-  const head = `<button type="button" class="head" data-id="${esc(m.id)}"><b>${esc(m.name)}</b><strong class="${m.tone}">${m.status}</strong></button>${
-    m.say ? `<div class="say ${m.level}">${esc(m.say)}</div>` : ""}`;
-  const draw = (l) => rowMarkup(l, config, m.week);
   const folds = shows(config, "expand") || shows(config, "short");
-  const off = (list) => (folds ? list.filter((l) => l.state === "Off") : []);
-  const on = (list) => (folds ? list.filter((l) => l.state !== "Off") : list);
-  const strips = (list) => shows(config, "timeline") && list.some((l) => l.cells);
-  if (shows(config, "short")) {
-    const all = [...m.wan, ...m.vpn];
-    const full = on(all).filter((l) => l.tone === "bad" || l.more);
-    return `${head}<div class="short">${full.map(draw).join("")}${strips(full) ? axisMarkup(m) : ""}${
-      on(all).filter((l) => !full.includes(l)).map((l) => chipMarkup(l, config)).join("")}${[m.wan, m.vpn].map((list) => foldMarkup(off(list), m.unfold, draw)).join("")}</div>`;
-  }
-  const group = (title, list, tool = "") => (list.length ? `<div class="group"><span>${title}</span>${tool}</div>${on(list).map(draw).join("")}${foldMarkup(off(list), m.unfold, draw)}` : "");
-  return `${head}${group("Internet", m.wan, switchMarkup(m))}${group("VPN", m.vpn, m.wan.length ? "" : switchMarkup(m))}${
-    strips([...on(m.wan), ...on(m.vpn)]) ? axisMarkup(m) : ""}${shows(config, "problems") ? logMarkup(m.events, m.week) : ""}`;
+  const tools = {
+    draw: (l) => rowMarkup(l, config, m.week),
+    off: (list) => (folds ? list.filter((l) => l.state === "Off") : []),
+    on: (list) => (folds ? list.filter((l) => l.state !== "Off") : list),
+    strips: (list) => shows(config, "timeline") && list.some((l) => l.cells),
+  };
+  if (shows(config, "short")) return headMarkup(m) + shortMarkup(m, config, tools);
+  const { draw, on, off, strips } = tools;
+  const group = (title, list, tool = "") => {
+    if (!list.length) return "";
+    const rows = on(list).map(draw).join("");
+    return `<div class="group"><span>${title}</span>${tool}</div>${rows}${foldMarkup(off(list), m.unfold, draw)}`;
+  };
+  const wan = group("Internet", m.wan, switchMarkup(m));
+  const vpn = group("VPN", m.vpn, m.wan.length ? "" : switchMarkup(m));
+  const axis = strips([...on(m.wan), ...on(m.vpn)]) ? axisMarkup(m) : "";
+  const log = shows(config, "problems") ? logMarkup(m.events, m.week) : "";
+  return headMarkup(m) + wan + vpn + axis + log;
 }
 
 const STYLES = `
@@ -730,7 +962,7 @@ mark{background:none;border:1px solid;color:var(--accent);border-radius:9px;padd
 
 // ------------------------------------------------------------------- element
 
-const Base = globalThis.HTMLElement ?? class {};
+const Base = globalThis.HTMLElement ?? Object;
 // The recorder commits every few seconds; asking sooner misses the change itself.
 const SETTLE_MS = 7000;
 const REFRESH_MS = 300000;
@@ -767,7 +999,7 @@ class KeeneticInternetCard extends Base {
   connectedCallback() {
     this._clock ??= setInterval(() => this._tick(), TICK_MS);
     this._update(true);
-    this._load();
+    void this._load();
   }
 
   disconnectedCallback() {
@@ -786,8 +1018,8 @@ class KeeneticInternetCard extends Base {
 
   _tick() {
     if (document.hidden) return;
-    if (Date.now() - (this._loaded ?? 0) > REFRESH_MS) this._load();
-    else this._details().then(() => this._update(true));
+    if (Date.now() - (this._loaded ?? 0) > REFRESH_MS) void this._load();
+    else void this._details().then(() => this._update(true));
   }
 
   /** A week is read only while something on the card shows it. */
@@ -820,7 +1052,7 @@ class KeeneticInternetCard extends Base {
       this._loading = false;
     }
     // Meanwhile another router was chosen, or a tap asked for the whole week.
-    if (this._router && (this._router.id !== router || this._wanted > days)) this._load();
+    if (this._router && (this._router.id !== router || this._wanted > days)) void this._load();
     this._update(true);
   }
 
@@ -855,7 +1087,7 @@ class KeeneticInternetCard extends Base {
     if (open) this._view.open = this._view.open === open ? null : open;
     if (days) this._view.week = Number(days) > 1;
     if (fold) this._view.unfold = !this._view.unfold;
-    if (this._wanted > (this._days ?? 1)) this._load();
+    if (this._wanted > (this._days ?? 1)) void this._load();
     this._update(true);
   }
 
@@ -871,14 +1103,14 @@ class KeeneticInternetCard extends Base {
       if (this._router && this._router.id !== before) {
         this._history = this._extras = null;
         [this._days, this._view] = [1, {}];
-        this._load();
+        void this._load();
       }
       force = true;
     }
     const seen = this._ids.map((ids) => ids.map((id) => hass.states[id]));
     const same = (i) => this._seen?.[i].length === seen[i].length && seen[i].every((s, j) => s === this._seen[i][j]);
     if (this._seen && !same(0) && !this._soon) {
-      this._soon = setTimeout(() => { this._soon = null; this._load(); }, SETTLE_MS);
+      this._soon = setTimeout(() => { this._soon = null; void this._load(); }, SETTLE_MS);
     }
     if (!force && this._seen && same(0) && same(1) && this._dark === hass.themes?.darkMode) return;
     this._seen = seen;
