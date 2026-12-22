@@ -58,7 +58,8 @@ class _AuthMixin:
         if self._token_supported is None:
             try:
                 async with asyncio.timeout(self._request_timeout):
-                    async with await session.get(f"{self._base}/auth", allow_redirects=False) as response:
+                    probe = await session.get(f"{self._base}/auth", allow_redirects=False)
+                    async with probe as response:
                         if _is_rci_lockdown(response):
                             raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE)
                         if response.status >= 500:

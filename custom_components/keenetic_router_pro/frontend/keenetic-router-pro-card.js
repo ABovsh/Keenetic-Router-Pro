@@ -282,14 +282,14 @@ function volume(line, hass, history, strip) {
 const total = (list) => list.reduce((sum, x) => sum + x, 0);
 
 function inUnits(bytes) {
-  if (bytes >= 1e12) return [bytes / 1e12, "TB"];
-  if (bytes >= 1e9) return [bytes / 1e9, "GB"];
-  return [bytes / 1e6, "MB"];
+  if (bytes >= 1e12) return { value: bytes / 1e12, unit: "TB" };
+  if (bytes >= 1e9) return { value: bytes / 1e9, unit: "GB" };
+  return { value: bytes / 1e6, unit: "MB" };
 }
 
 function amount(bytes) {
   if (bytes < STEP) return "under 100 MB";
-  const [value, unit] = inUnits(bytes);
+  const { value, unit } = inUnits(bytes);
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${unit}`;
 }
 
@@ -519,7 +519,7 @@ function details(l, row, day, back, hass) {
   return { facts, last: last ? `Last problem: ${last.text.toLowerCase()}, ${dated(last.from, hass)}` : "" };
 }
 
-function readLines(router, hass, config, history, now, fresh, routes, more) {
+function readLines(router, { hass, config, history, now, fresh, routes, more }) {
   const route = hass.states[router.route];
   const lines = router.lines.map((p) => readLine(p, hass, config, history, now, fresh)).sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
   lines.filter((l) => l.kind === "wan").forEach((l, i) => { l.role = i ? `Backup ${i}` : "Primary"; });
@@ -662,7 +662,7 @@ export function model(router, hass, { config = {}, extras = null, history: recor
   const fresh = answering(router, observation);
   const routes = router.route ? segments(router.route, hass, history, now) : [];
   const more = (l) => extras?.lines?.[l.id] ?? {};
-  const lines = readLines(router, hass, config, history, now, fresh, routes, more);
+  const lines = readLines(router, { hass, config, history, now, fresh, routes, more });
   markQuiet(lines, history, start);
   const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
   const back = long && (view.week || view.open) ? lookBack(router, hass, config, recorded, now, lines) : null;
