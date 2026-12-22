@@ -44,7 +44,8 @@ async def async_register_card(hass: HomeAssistant) -> None:
     """Register the card; a dashboard problem must never stop the integration."""
     try:
         await _async_register(hass)
-    except Exception as err:  # noqa: BLE001 — the card is optional, the routers are not
+    # The card is optional, the routers are not.
+    except Exception as err:  # noqa: BLE001
         _LOGGER.warning("The dashboard card was not registered: %s", type(err).__name__)
 
 
@@ -113,5 +114,6 @@ async def async_unregister_card(hass: HomeAssistant, entry_id: str) -> None:
     try:
         for item in _our_items(resources):
             await resources.async_delete_item(item["id"])
-    except Exception as err:  # noqa: BLE001 — leftovers must not block removing a router
+    # Leftovers must not block removing a router.
+    except Exception as err:  # noqa: BLE001
         _LOGGER.debug("The dashboard card resource was not removed: %s", type(err).__name__)
