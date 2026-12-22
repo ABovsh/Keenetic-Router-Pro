@@ -607,6 +607,18 @@ function eventLength(e) {
   return e.to - e.from >= 30 ? span((e.to - e.from) / 60) : "";
 }
 
+/** A router without the observation sensor is taken at its word. */
+const answering = (router, observation) => !router.observation || observation === "current" || observation === undefined;
+
+const volumesOf = (lines, hass, history, now) => new Map(lines.map((l) => [l, history ? volume(l, hass, history, parts(now, false)) : null]));
+
+function todayCells(history, restarts, blind, now, strip) {
+  return (l) => (history ? cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip) : "");
+}
+
+/** The 24 h / 7 days switch needs a past and a timeline to change. */
+const canSwitch = (history, config) => Boolean(history) && shows(config, "week") && shows(config, "timeline") && !shows(config, "short");
+
 function markQuiet(lines, past, start) {
   const top = lines.find((l) => !l.vpn && l.problem !== "off");
   for (const l of lines) {
@@ -626,6 +638,15 @@ function conclude({ lines, hass, extras, told, history, now, start, past, silent
   return silent ? Object.assign(result, silent) : result;
 }
 
+/** The problem list and the time marks under the strips, for the day or the week drawn. */
+function timeAxis(events, strip, week, start, hass) {
+  const when = week ? (e) => dated(Math.max(e.from, strip[0][0]), hass) : (e) => clock(Math.max(e.from, start), hass);
+  return {
+    events: events.map((e) => ({ id: e.id, text: e.text, name: e.name, now: e.to === null, time: when(e), length: eventLength(e) })),
+    axis: week ? Array.from({ length: DAYS }, (_, i) => weekday(strip[i * 4][0])) : [0, 6, 12, 18].map((i) => clock(strip[i][0], hass)),
+  };
+}
+
 /**
  * Everything the card says. `history` maps entities to recorded rows of the last
  * `days`, `extras` are the integration's own details; the card works without
@@ -638,19 +659,19 @@ export function model(router, hass, { config = {}, extras = null, history: recor
   const long = Boolean(recorded) && days > 1;
   const history = long ? cut(recorded, start) : recorded;
   const observation = hass.states[router.observation]?.state;
-  const fresh = !router.observation || observation === "current" || observation === undefined;
+  const fresh = answering(router, observation);
   const routes = router.route ? segments(router.route, hass, history, now) : [];
   const more = (l) => extras?.lines?.[l.id] ?? {};
   const lines = readLines(router, hass, config, history, now, fresh, routes, more);
   markQuiet(lines, history, start);
   const { restarts, blind, events } = collect(router, lines, routes, hass, history, now, config);
   const back = long && (view.week || view.open) ? lookBack(router, hass, config, recorded, now, lines) : null;
-  const switchable = Boolean(history) && shows(config, "week") && shows(config, "timeline") && !shows(config, "short");
+  const switchable = canSwitch(history, config);
   const week = switchable && view.week && back !== null;
   const strip = week ? back.strip : parts(now, false);
-  const volumes = new Map(lines.map((l) => [l, history ? volume(l, hass, history, parts(now, false)) : null]));
+  const volumes = volumesOf(lines, hass, history, now);
   const drawn = week ? new Map(lines.map((l) => [l, back.lines.get(l.entity).volume])) : volumes;
-  const today = (l) => (history ? cells(l, l.quiet, [...restarts, ...l.reconnects], blind, now, strip) : "");
+  const today = todayCells(history, restarts, blind, now, strip);
   const shared = lines.filter((l) => l.problem === null && more(l).shared);
   const context = {
     hass, config, now, more, drawn,
@@ -669,13 +690,11 @@ export function model(router, hass, { config = {}, extras = null, history: recor
   const lost = () => blind.at(-1)?.from ?? Date.parse(hass.states[router.observation].last_changed) / 1000;
   const result = conclude({ lines, hass, extras, told, history, now, start, past: week ? back : null, silent: fresh ? null : stale(observation, lost(), now) });
   const shown = rows.filter((l) => !l.hidden);
-  const when = week ? (e) => dated(Math.max(e.from, strip[0][0]), hass) : (e) => clock(Math.max(e.from, start), hass);
   return {
     name: config.name || extras?.site || router.name, id: router.route ?? router.observation, ...result,
     wan: shown.filter((l) => !l.vpn), vpn: shows(config, "vpn") ? shown.filter((l) => l.vpn) : [],
     week, switchable, asked: Boolean(view.week), unfold: Boolean(view.unfold),
-    events: (week ? back.events : told).map((e) => ({ id: e.id, text: e.text, name: e.name, now: e.to === null, time: when(e), length: eventLength(e) })),
-    axis: week ? Array.from({ length: DAYS }, (_, i) => weekday(strip[i * 4][0])) : [0, 6, 12, 18].map((i) => clock(strip[i][0], hass)),
+    ...timeAxis(week ? back.events : told, strip, week, start, hass),
   };
 }
 
