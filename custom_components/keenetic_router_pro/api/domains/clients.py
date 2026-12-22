@@ -23,7 +23,10 @@ _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.clients")
 
 def _permitted_lines(permit: Any) -> List[str]:
     """Return the lines a connection policy may use, in its order of preference."""
-    rows = [permit] if isinstance(permit, dict) else permit if isinstance(permit, list) else []
+    if isinstance(permit, dict):
+        rows = [permit]
+    else:
+        rows = permit if isinstance(permit, list) else []
     return [
         str(row["interface"]) for row in rows
         if isinstance(row, dict) and row.get("interface")

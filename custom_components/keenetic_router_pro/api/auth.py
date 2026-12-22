@@ -57,15 +57,13 @@ class _AuthMixin:
         """Probe once, reusing the challenge GET when password login already ran."""
         if self._token_supported is None:
             try:
-                async with (
-                    asyncio.timeout(self._request_timeout),
-                    await session.get(f"{self._base}/auth", allow_redirects=False) as response,
-                ):
-                    if _is_rci_lockdown(response):
-                        raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE)
-                    if response.status >= 500:
-                        raise KeeneticApiError("Authentication probe failed")
-                    self._token_supported = _advertises_tokens(response)
+                async with asyncio.timeout(self._request_timeout):
+                    async with await session.get(f"{self._base}/auth", allow_redirects=False) as response:
+                        if _is_rci_lockdown(response):
+                            raise KeeneticRciBlockedError(_RCI_BLOCKED_MESSAGE)
+                        if response.status >= 500:
+                            raise KeeneticApiError("Authentication probe failed")
+                        self._token_supported = _advertises_tokens(response)
             except (TimeoutError, aiohttp.ClientError) as err:
                 raise KeeneticApiError("Authentication probe failed") from err
         return self._token_supported
