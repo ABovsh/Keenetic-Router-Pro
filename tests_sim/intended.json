@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "since": "v2.2.0",
+    "entities": ["router_observation"],
+    "reason": "A router that is gone is called unreachable, and sooner"
+  },
+  {
+    "since": "v2.2.0",
+    "entities": ["client_*_last_seen"],
+    "reason": "Last Seen follows every departure, not only the first"
+  }
+]

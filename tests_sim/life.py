@@ -430,6 +430,8 @@ class Life:
         quiet = self.clock.monotonic() - max(self.outside.ended, self.started)
         if quiet > RECOVERY and not self.world.loaded:
             entry = self.world.entry
+            if "refuses RCI" in str(entry.reason):
+                return  # by design: told once in Repairs, and tried again when a person asks
             self.fail("not running although the router answers", str(entry.state), entry.reason)
 
     def recently(self, name: str, back: float) -> list[Truth]:
@@ -1260,7 +1262,8 @@ class Life:
 
     def snapshot(self) -> dict[str, Any]:
         states = {name: state.state for name, state in self.world.entities().items()}
-        return {"minute": self.clock.minutes, "states": states}
+        calm = self.clock.monotonic() - max(trouble.ended for trouble in self.troubles.values()) > RECOVERY
+        return {"minute": self.clock.minutes, "states": states, "calm": calm}
 
     def watch_log(self) -> None:
         for level, text in self.world.log.rows:

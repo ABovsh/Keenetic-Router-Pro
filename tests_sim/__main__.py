@@ -21,7 +21,7 @@ from .shrink import kinds, shrink
 
 def fresh_plans(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.grid:
-        return [{**plan, "seed": seed} for family in args.family for seed, plan in enumerate(grid(family))]
+        return [{**plan, "seed": seed, "grid": True} for family in args.family for seed, plan in enumerate(grid(family))]
     write = remixed_life if args.remix else random_life
     return [
         {**write(seed, family), "seed": seed}
@@ -43,7 +43,9 @@ def command_gate(args: argparse.Namespace) -> int:
     results = run_lives(plans, jobs=args.jobs)
     broken = report(plans, results, args)
     release = args.revision or last_release()
-    found = compare(plans, release, results, jobs=args.jobs)
+    # The grid is trouble from end to end, and trouble is a matter for the rules.
+    random = [(plan, result) for plan, result in zip(plans, results, strict=True) if not plan.get("grid")]
+    found = compare([plan for plan, _ in random], release, [result for _, result in random], jobs=args.jobs)
     print(f"\n{len(found)} undeclared differences from {release}")
     if found:
         print(explain(found))

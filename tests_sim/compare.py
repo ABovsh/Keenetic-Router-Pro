@@ -12,6 +12,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,9 @@ from .fleet import REPO, run_lives
 
 INTENDED = Path(__file__).with_name("intended.json")
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)$")
-# Two versions may poll at slightly different moments of a running charge.
-RELATIVE, ABSOLUTE, SECONDS = 0.03, 0.4, 180
+# Two versions may poll at slightly different moments of a running download,
+# and a byte counter is published in steps.
+RELATIVE, ABSOLUTE, SECONDS, STEP = 0.03, 0.4, 180, 1.1e8
 
 
 def last_release() -> str:
@@ -41,9 +43,9 @@ def intended(release: str) -> list[dict[str, Any]]:
     return [entry for entry in entries if entry["since"] == release]
 
 
-def alike(old: str | None, new: str | None) -> bool:
-    if old == new:
-        return True
+def alike(name: str, old: str | None, new: str | None) -> bool:
+    if old == new or name.endswith("cpu_load"):
+        return True  # the load of a processor is another one a second later
     if old is None or new is None:
         return False
     try:
@@ -54,28 +56,52 @@ def alike(old: str | None, new: str | None) -> bool:
         except (ValueError, TypeError):
             return False
         return abs(gap.total_seconds()) <= SECONDS
+    if name.endswith("_bytes"):
+        return abs(before - after) <= STEP
+    if name.endswith("_throughput"):
+        return (before > 0) == (after > 0)  # the rules hold the size of it
     return abs(before - after) <= max(ABSOLUTE, RELATIVE * abs(before))
+
+
+def moved(events: list[list[str]]) -> Counter:
+    """Where each device ended up, and what was announced as new.
+
+    A short outage is seen by one version and missed by the other, whose polls
+    fall a second apart. Whether each event was true is a matter for the rules.
+    """
+    step = {"client_connected": 1, "client_disconnected": -1, "new_device": 1}
+    total: Counter = Counter()
+    for name, whose in events:
+        total[name == "new_device", whose] += step.get(name, 0)
+    return total
 
 
 def first_difference(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, Any, Any, float]]:
     """The differences at the first check where the two lives part.
 
-    Later ones mostly follow from the first, so they would only add noise.
+    Later ones mostly follow from the first, so they would only add noise. How
+    soon trouble makes a thing unavailable depends on the second of the poll,
+    and the rules hold the limits of it.
     """
     for before, after in zip(old["snapshots"], new["snapshots"], strict=False):
+        calm = before["calm"] and after["calm"]
         names = before["states"].keys() | after["states"].keys()
         found = [
             (name, before["states"].get(name), after["states"].get(name), after["minute"])
             for name in sorted(names)
-            if not alike(before["states"].get(name), after["states"].get(name))
+            if not alike(name, before["states"].get(name), after["states"].get(name))
+            and (calm or "unavailable" not in (before["states"].get(name), after["states"].get(name)))
         ]
         if found:
             return found
-    for what in ("commands", "events"):
-        for before, after in zip(old[what] + [None], new[what] + [None], strict=False):
-            if before != after:
-                return [(what, before, after, 0.0)]
-    return []
+    for before, after in zip(old["commands"] + [None], new["commands"] + [None], strict=False):
+        if before != after:
+            return [("commands", before, after, 0.0)]
+    before, after = moved(old["events"]), moved(new["events"])
+    return [
+        ("events", f"{whose[1]} {before[whose]:+}", f"{whose[1]} {after[whose]:+}", 0.0)
+        for whose in sorted(before.keys() | after.keys()) if before[whose] != after[whose]
+    ]
 
 
 def compare(
@@ -85,7 +111,7 @@ def compare(
 
     ``results`` are the same lives on this code, when they were run already.
     """
-    declared = {name for entry in intended(release) for name in entry["entities"]}
+    declared = [name for entry in intended(release) for name in entry["entities"]]
     found: dict[str, list[dict[str, Any]]] = defaultdict(list)
     pairs = zip(
         plans, run_lives(plans, release, jobs=jobs), results or run_lives(plans, jobs=jobs), strict=True
@@ -99,9 +125,11 @@ def compare(
     return dict(found)
 
 
-def without(result: dict[str, Any], names: set[str]) -> dict[str, Any]:
+def without(result: dict[str, Any], names: list[str]) -> dict[str, Any]:
     snapshots = [
-        {**shot, "states": {k: v for k, v in shot["states"].items() if k not in names}}
+        {**shot, "states": {
+            k: v for k, v in shot["states"].items() if not any(fnmatchcase(k, name) for name in names)
+        }}
         for shot in result["snapshots"]
     ]
     kept = {what: [] if what in names else result[what] for what in ("commands", "events")}

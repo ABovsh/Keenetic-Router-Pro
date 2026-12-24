@@ -63,6 +63,8 @@ These are decisions, not bugs, and the rules allow them:
 - an empty device table, or a missing ping check, is believed once it lasts;
 - where the device table has no `link`, a device that left may be called back when
   the neighbour table stays unreadable: the device table is then believed alone;
+- a router that closed its RCI address at the start is not tried again by itself:
+  Repairs says so, and the entry is reloaded by a person;
 - the first rate after silence is 0, before there is a second sample;
 - saved settings that were not sent look like settings nobody made.
 
@@ -92,8 +94,10 @@ numbers, not coverage.
 ## When the gate reports a difference
 
 The same life gives another result than on the last release. If that is wanted,
-add the entities and the reason to `intended.json` under that release; the entry
-expires with the next release. Otherwise it is a regression.
+add the entities (`client_*_last_seen` names many) and the reason to
+`intended.json` under that release; the entry expires with the next release.
+Otherwise it is a regression. Lives in which the release itself broke a rule are
+not compared, nor is what turns unavailable during trouble: the rules hold both.
 
 ## Files
 

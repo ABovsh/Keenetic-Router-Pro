@@ -112,7 +112,10 @@ jobs:
         run: python -m pytest -q -o addopts='' tests_sim
 
       - name: Live
-        run: python -m tests_sim gate --lives 40
+        run: python -m tests_sim gate --lives 80
+
+      - name: Put past defects back and see them noticed
+        run: python -m tests_sim plant --lives 40
 
   sonar:
     name: SonarCloud
