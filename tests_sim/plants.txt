@@ -300,3 +300,16 @@ life missed-device-table-drops-extenders {"family": "home", "tracked": ["02:00:0
             self.coordinator.data or {}
         ).get("wan_failover"):
 >>>
+== reboot-hidden-by-outage entity.py
+<<<
+            or passed - (seconds - previous)
+            > max(self._UPTIME_BEHIND_S, passed * self._UPTIME_BEHIND_SHARE)
+---
+            or False
+>>>
+== extenders-late-at-start coordinator.py
+<<<
+                    or (self.data or {}).get("clients_known") is False
+---
+                    or False
+>>>

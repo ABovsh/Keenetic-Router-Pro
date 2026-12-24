@@ -45,8 +45,10 @@ SAVED = 960.0
 BOOT_GRACE = 300.0
 DEADBAND = 1e8
 SILENT = ("unavailable", "unknown", None)
+# The last one is Home Assistant's own, when it stops in the middle of a start.
 OUTAGE_LOGS = ("Error fetching", "Timeout fetching", "Error communicating", "Unexpected error fetching",
-               "Authentication failed", "The router refuses RCI on this address")
+               "Authentication failed", "The router refuses RCI on this address",
+               "Home Assistant is stopping")
 
 CRITICAL = ("show/system", "show/interface", "batch")
 # Which reads an entity stands on, besides the critical ones.
@@ -560,7 +562,9 @@ class Life:
             calm = now - ended
             if truth.kind == "counter" and truth.value is not None and not fits and calm > RECOVERY:
                 since = self.counting_since(past)
-            if name.startswith("mesh_") and self.extenders_unread or name in self.owed:
+            if name in self.owed or name.startswith("mesh_") and self.extenders_unread or (
+                name.startswith("wan_") and name.endswith("_connected") and self.checks_unread
+            ):
                 continue
             if calm > truth.lag and calm > RECOVERY and now - since > truth.lag:
                 if truth.kind != "word" and truth.value is not None and not fits and not silent:
@@ -792,7 +796,7 @@ class Life:
             self.expired_at = None
 
     wrong_from: float | None = None
-    extenders_unread = False
+    extenders_unread = checks_unread = False
 
     def count_write(self, name: str, when: float) -> None:
         self.writes.setdefault(name, deque()).append(when)
@@ -802,9 +806,11 @@ class Life:
         now = self.clock.monotonic()
         if now - max(self.quiet_from, max(t.ended for t in self.troubles.values()) + RECOVERY) < 3600:
             return
+        # A byte counter is written once per 100 MB, by design.
+        steps = max(line.rate for line in self.router.lines.values()) * 3600 / 1e8
         for name, times in self.writes.items():
             count = sum(when > now - 3600 for when in times)
-            if count > 14:
+            if count > 14 + (steps if name.endswith("bytes") else 0):
                 self.fail(f"writes on every poll: {self.kind_of(name)}", name, count)
 
     # -- downtime: a total people compare providers by
@@ -832,7 +838,7 @@ class Life:
             if is_down:
                 self.down_lately[name] = now
             settled = all(now - t.ended > RECOVERY for t in trouble)
-            if is_down and settled and up and router.uptime > BOOT_GRACE + FAST and now - self.down_since[name] > FAST:
+            if is_down and settled and not self.checks_unread and up and router.uptime > BOOT_GRACE + FAST and now - self.down_since[name] > FAST:
                 self.down_low[name] += step
             if self.world.loaded and now - self.down_lately.get(name, -1e9) <= FAST and (
                 router.uptime >= BOOT_GRACE - 30 or router.uptime <= FAST  # the poll that spans the reboot
@@ -1153,6 +1159,7 @@ class Life:
                 self.fail(f"a reboot lost a setting: {key[0]}", key[1], value, self.setting(key))
         self.wanted.clear()
         self.held.clear()
+        self.checks_unread = False  # a boot has every address asked for again
 
     async def do_slow(self, seconds: float) -> None:
         self.router.latency = seconds
@@ -1235,6 +1242,8 @@ class Life:
         self.started = now
         # Nothing tells it from firmware that has no table of extenders.
         self.extenders_unread = self.router.broken.get("show/mws/member") in ("404", "empty")
+        # Nor from a router that has no ping check.
+        self.checks_unread = self.router.broken.get("show/ping-check") == "404"
         self.troubles["all"].note(now, True)
         self.spans.clear()
         self.troubles["all"].began = min(self.troubles["all"].began, now)
