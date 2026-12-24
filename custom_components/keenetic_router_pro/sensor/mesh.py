@@ -113,6 +113,7 @@ class KeeneticMeshSystemStateSensor(SourceFreshnessMixin, ControllerEntity, Sens
 
 class KeeneticMeshUptimeSensor(UptimeMixin, MeshEntity, SensorEntity):
     """Mesh node uptime, as the time it started (see ``UptimeMixin``)."""
+    _UPTIME_BEHIND_S = 180  # read every three minutes, by way of the main router
     _attr_has_entity_name = True
     _attr_translation_key = "uptime"
     _attr_icon = "mdi:timer-outline"

@@ -545,6 +545,10 @@ def test_a_reboot_hidden_by_an_outage_moves_the_start(monkeypatch) -> None:
     ]
 
 
+def test_two_reboots_in_a_row_are_told_apart(monkeypatch) -> None:
+    assert _shown_starts(monkeypatch, [(1000, 60), (1200, 140), (1260, 200)]) == [940, 1060, 1060]
+
+
 def test_a_slow_or_repeated_counter_does_not_move_the_start(monkeypatch) -> None:
     """Some counters run a few percent slow; an old reading may be shown again."""
     slow = [(1000 + 60 * n, 600 + 57 * n) for n in range(600)]

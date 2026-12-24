@@ -142,7 +142,8 @@ class UptimeMixin:
     """
 
     # Behind by more than this is a restart; a slow or cached counter is not.
-    _UPTIME_BEHIND_S = 180
+    # Between two polls a minute apart even a stuck one is only 60 s behind.
+    _UPTIME_BEHIND_S = 90
     _UPTIME_BEHIND_SHARE = 0.25
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
