@@ -110,8 +110,8 @@ def explain(found: dict[str, list[dict[str, Any]]]) -> str:
 
 
 def command_score(args: argparse.Namespace) -> int:
-    """How many bugs of old releases the random lives find on their own."""
-    return score(fresh_plans(args), jobs=args.jobs, output=args.output)
+    """How many bugs of old releases the lives of a push find on their own."""
+    return score(gate_plans(args), jobs=args.jobs, output=args.output)
 
 
 def command_verify(args: argparse.Namespace) -> int:

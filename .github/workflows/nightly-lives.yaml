@@ -68,3 +68,8 @@ jobs:
       - name: Put past defects back and see them noticed
         if: always()
         run: python -m tests_sim plant --lives 60
+
+      - name: Count the past bugs that are found unaided
+        # A number to watch, never a failure.
+        if: always()
+        run: python -m tests_sim score --lives 25

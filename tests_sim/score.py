@@ -1,7 +1,7 @@
 """The quality number of the simulator: known bugs it finds again by itself.
 
 ``known_bugs.json`` lists bugs users could see in past releases. A bug counts as
-found when a random life breaks one of its rules (``signs``) on the last release
+found when a grid or random life breaks one of its rules (``signs``) on the last release
 that had the bug, and the same life keeps that rule on the release that fixed it.
 Nothing here is told where to look: the lives are the ones every push runs.
 

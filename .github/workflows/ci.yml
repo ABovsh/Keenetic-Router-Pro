@@ -89,7 +89,7 @@ jobs:
     # The integration in a simulated home network: tests_sim/README.md.
     runs-on: ubuntu-latest
     name: Simulated lives
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -114,7 +114,12 @@ jobs:
       - name: Live
         run: python -m tests_sim gate --lives 80
 
+      - name: Live past bugs again, varied and combined
+        if: always()
+        run: python -m tests_sim run --remix --lives 100 --start 700 --shrink
+
       - name: Put past defects back and see them noticed
+        if: always()
         run: python -m tests_sim plant --lives 40
 
   sonar:

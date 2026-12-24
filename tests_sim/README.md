@@ -15,7 +15,7 @@ python -m tests_sim run --revision v2.2.0   # the same lives on a release
 python -m tests_sim run --remix --lives 200 # two past bugs in one life, varied
 python -m tests_sim compare                 # what changed since the last release
 python -m tests_sim verify                  # past bugs, on the release that had them
-python -m tests_sim score                   # past bugs the random lives find
+python -m tests_sim score                   # past bugs a push finds unaided
 python -m tests_sim plant                   # defects put back into this code
 ```
 
@@ -76,7 +76,7 @@ and `mid_poll` aim there; a longer run of random waits does not.
 `known_bugs.json` lists bugs that users met, from the changelog. One with a `life`
 is noticed by the rules, and `verify` replays it on the release that had it and
 on the one that cured it. One without is a known gap. `score` counts how many the
-random lives find with no hint. `plants.txt` holds past defects as edits of the
+lives of a push find with no hint. `plants.txt` holds past defects as edits of the
 present code; `plant` puts them back one by one and checks that a life breaks.
 Without it nobody knows whether a green gate would have turned red. Raise these
 numbers, not coverage.
