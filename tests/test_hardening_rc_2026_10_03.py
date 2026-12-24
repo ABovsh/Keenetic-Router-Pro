@@ -426,7 +426,9 @@ def test_wireguard_traffic_is_unavailable_while_the_profile_is_down(
 
 def _session_sensor(monkeypatch, keenetic_entry, keenetic_coordinator_factory):
     from datetime import datetime as real_datetime, timezone
+    from types import SimpleNamespace
 
+    from custom_components.keenetic_router_pro import entity as entity_module
     from custom_components.keenetic_router_pro.sensor import client as client_module
 
     clock = {"now": real_datetime(2026, 10, 3, 8, 0, tzinfo=timezone.utc)}
@@ -436,7 +438,10 @@ def _session_sensor(monkeypatch, keenetic_entry, keenetic_coordinator_factory):
         def now(cls, tz=None):
             return clock["now"]
 
-    monkeypatch.setattr(client_module, "datetime", _Clock)
+    monkeypatch.setattr(entity_module, "datetime", _Clock)
+    monkeypatch.setattr(
+        entity_module, "time", SimpleNamespace(monotonic=lambda: clock["now"].timestamp())
+    )
     mac = "aa:bb:cc:dd:ee:ff"
     data = {"clients_by_mac": {mac: {"mac": mac, "active": True, "uptime": 3600}}}
     sensor = client_module.KeeneticClientUptimeSensor(

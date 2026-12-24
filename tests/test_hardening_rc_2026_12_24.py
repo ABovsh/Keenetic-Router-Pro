@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import aiohttp
@@ -31,12 +33,16 @@ from custom_components.keenetic_router_pro.binary_sensor import (
     KeeneticWanConnectedSensor,
 )
 from custom_components.keenetic_router_pro.device_tracker import KeeneticClientTracker
+from custom_components.keenetic_router_pro.entity import UptimeMixin
 from custom_components.keenetic_router_pro.number import KeeneticClientRateLimitNumber
 from custom_components.keenetic_router_pro.select import (
     DENY_POLICY_OPTION,
     KeeneticClientPolicySelect,
 )
-from custom_components.keenetic_router_pro.sensor.client import KeeneticClientLastSeenSensor
+from custom_components.keenetic_router_pro.sensor.client import (
+    KeeneticClientLastSeenSensor,
+    KeeneticClientUptimeSensor,
+)
 from custom_components.keenetic_router_pro.sensor.clients import KeeneticConnectedClientsSensor
 from custom_components.keenetic_router_pro.sensor.mesh import KeeneticMeshSystemStateSensor
 from custom_components.keenetic_router_pro.sensor.network import (
@@ -503,3 +509,60 @@ async def test_a_policy_is_unknown_until_the_saved_settings_are_read() -> None:
     session.status.clear()
     await _tick(coordinator, session)
     assert policy.current_option == "Default"
+
+
+async def test_extenders_are_looked_for_in_the_first_device_table_that_comes() -> None:
+    """A late table brought them as devices, and for two minutes there were "no nodes"."""
+    coordinator, session = await _started()
+    session.status[HOSTS] = session.status["show/ip/hotspot"] = 503
+    await _tick(coordinator, session)
+    session.status.clear()
+    extender = {"mac": "02:00:00:00:00:a1", "system-mode": "extender", "active": True, "link": "up"}
+    session.payloads[HOSTS] = {"host": [extender]}
+    await _tick(coordinator, session)
+    assert coordinator.data["mesh_nodes"]
+
+
+class _Uptime(UptimeMixin):
+    def _now(self) -> datetime:
+        return datetime(2026, 12, 24, tzinfo=timezone.utc) + timedelta(seconds=time.monotonic())
+
+
+def _shown_starts(monkeypatch, readings) -> list[int]:
+    """The start shown, as seconds of the test, after each (moment, uptime)."""
+    sensor, shown = _Uptime(), []
+    for moment, seconds in readings:
+        monkeypatch.setattr(time, "monotonic", lambda moment=moment: float(moment))
+        start = sensor._publish_uptime(seconds)
+        shown.append(round((start - datetime(2026, 12, 24, tzinfo=timezone.utc)).total_seconds()))
+    return shown
+
+
+def test_a_reboot_hidden_by_an_outage_moves_the_start(monkeypatch) -> None:
+    """The counter is ahead of the last one read, but time is further ahead."""
+    assert _shown_starts(monkeypatch, [(1000, 300), (1060, 360), (2100, 400), (2160, 460)]) == [
+        700, 700, 1700, 1700,
+    ]
+
+
+def test_a_slow_or_repeated_counter_does_not_move_the_start(monkeypatch) -> None:
+    """Some counters run a few percent slow; an old reading may be shown again."""
+    slow = [(1000 + 60 * n, 600 + 57 * n) for n in range(600)]
+    assert set(_shown_starts(monkeypatch, slow)) == {400}
+    kept = [(1000, 600), *((1000 + 60 * n, 600) for n in range(1, 9)), (1540, 1140)]
+    assert set(_shown_starts(monkeypatch, kept)) == {400}
+    # A long outage without a reboot, on the same slow counter.
+    assert set(_shown_starts(monkeypatch, [(1000, 600), (37_000, 35_000)])) == {400}
+
+
+def test_a_device_session_hidden_by_an_outage_moves_the_start(monkeypatch) -> None:
+    row = {"mac": PHONE, "active": True, "link": "up", "uptime": 300}
+    coordinator = SimpleNamespace(data={"clients_by_mac": {PHONE: row}}, last_update_success=True)
+    sensor = KeeneticClientUptimeSensor(coordinator, ENTRY, PHONE, "Phone")
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+    first = sensor.native_value
+    coordinator.data = {"clients_by_mac": {PHONE: {**row, "uptime": 320}}}
+    assert sensor.native_value == first
+    monkeypatch.setattr(time, "monotonic", lambda: 2000.0)
+    coordinator.data = {"clients_by_mac": {PHONE: {**row, "uptime": 340}}}
+    assert sensor.native_value != first

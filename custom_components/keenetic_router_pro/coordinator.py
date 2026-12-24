@@ -311,6 +311,8 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 mesh=(
                     getattr(self, "_mesh_refresh_token", 0)
                     if getattr(self, "_mesh_refresh_pending", False)
+                    # Extenders are found in the device table; the first one is late.
+                    or (self.data or {}).get("clients_known") is False
                     else None
                 ),
                 update_check_pending=getattr(self, "_update_check_pending", False),

@@ -16,7 +16,7 @@ git log.
 - **A changed password on older firmware no longer shows everyone as away.** On routers with Basic sign-in only, Home Assistant now asks for the new password.
 - **People no longer leave home when the router's device table goes missing.** They turn unavailable until it returns; before, they could stay away until the router restarted. Connected Clients also stops showing an old number.
 - **Router observation no longer stays on delayed when the router is gone.** It now reads unreachable.
-- **Old values no longer stay up for a quarter of an hour when a router goes silent.** Entities now turn unavailable after about seven minutes.
+- **Old values no longer stay up for a quarter of an hour when a router goes silent.** Entities now turn unavailable after about seven minutes. The start time is also right after the router restarts during such an outage.
 - **An internet connection that lost its address no longer turns unavailable.** It reads disconnected, its Downtime counts, and Public IP no longer shows 0.0.0.0.
 - **One missed ping check answer no longer looks like restored internet.** This happened when the router answered with nothing at all.
 - **An IPsec tunnel no longer reads disconnected when the router leaves out its status.** The last state stays for a few updates, then the tunnel turns unavailable.

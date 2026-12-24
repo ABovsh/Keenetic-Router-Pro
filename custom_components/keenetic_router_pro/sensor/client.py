@@ -15,7 +15,7 @@ from homeassistant.const import UnitOfInformation, EntityCategory
 
 from ..coordinator import KeeneticCoordinator
 from ..const import COUNTER_DEADBAND_BYTES
-from ..entity import ClientEntity, CounterDeadbandMixin
+from ..entity import ClientEntity, CounterDeadbandMixin, UptimeMixin
 from ..utils import (
     bytes_to_gib,
     coerce_byte_count,
@@ -137,7 +137,7 @@ class KeeneticClientIpSensor(ClientEntity, SensorEntity):
         return self.ip_address
 
 
-class KeeneticClientUptimeSensor(ClientEntity, SensorEntity):
+class KeeneticClientUptimeSensor(UptimeMixin, ClientEntity, SensorEntity):
     """When the client's current Wi-Fi session began.
 
     The router reports an elapsed-seconds counter, which as a sensor state is a
@@ -163,8 +163,6 @@ class KeeneticClientUptimeSensor(ClientEntity, SensorEntity):
         label: str,
     ) -> None:
         ClientEntity.__init__(self, coordinator, entry.entry_id, entry.title, mac, label)
-        self._session_start: datetime | None = None
-        self._last_uptime: int | None = None
 
     @property
     def unique_id(self) -> str:
@@ -182,32 +180,12 @@ class KeeneticClientUptimeSensor(ClientEntity, SensorEntity):
     def available(self) -> bool:
         return super().available and _client_has_live_session(self._client)
 
-    @staticmethod
-    def _now() -> datetime:
-        return datetime.now().astimezone()
-
     @property
     def native_value(self) -> datetime | None:
         client = self._client
-        seconds = (
+        return self._publish_uptime(
             coerce_seconds(client.get("uptime"), default=None) if client else None
         )
-        if seconds is None or seconds <= 0:
-            self._session_start = None
-            self._last_uptime = None
-            return None
-
-        # Set once per session. The router's per-client counter runs a few
-        # percent slow (measured live: +90 s every ~35 min), so recomputing it
-        # each poll published a creeping start and a row each time. A counter
-        # that went back is a reconnect.
-        reconnected = self._last_uptime is not None and seconds < self._last_uptime
-        if self._session_start is None or reconnected:
-            self._session_start = (
-                self._now() - timedelta(seconds=seconds)
-            ).replace(microsecond=0)
-        self._last_uptime = seconds
-        return self._session_start
 
 
 class KeeneticClientLastSeenSensor(ClientEntity, SensorEntity):

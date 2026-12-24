@@ -1,6 +1,7 @@
 """Base entity classes for Keenetic Router Pro."""
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta
 from typing import Any
 from homeassistant.components.sensor import SensorDeviceClass
@@ -133,9 +134,16 @@ class UptimeMixin:
     same fact in HA's native form (the frontend shows "3 days ago", like HA's
     own Uptime sensor) and costs one row per reboot or reconnect. It is worked
     out at the first reading and held: the router's counter and HA's clock
-    drift apart, and following them would move it on every poll. A counter
-    that went back is a new session and sets a new start.
+    drift apart (a client's by 90 s in 35 min, measured live), and following them would move it on every poll. A counter
+    that went back is a new session and sets a new start. So does one that is
+    far behind the time passed since the last reading: a restart during an
+    outage can be over before the next answer, with the counter already ahead
+    of the old one.
     """
+
+    # Behind by more than this is a restart; a slow or cached counter is not.
+    _UPTIME_BEHIND_S = 180
+    _UPTIME_BEHIND_SHARE = 0.25
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_state_class = None
@@ -153,10 +161,17 @@ class UptimeMixin:
         if seconds is None:
             self._up_since = None
             return None
+        if seconds == previous and getattr(self, "_up_since", None) is not None:
+            return self._up_since  # the same reading, shown again
+        now = time.monotonic()
+        passed = now - getattr(self, "_uptime_read_at", now)
+        self._uptime_read_at = now
         if (
             getattr(self, "_up_since", None) is None
             or previous is None
             or seconds < previous
+            or passed - (seconds - previous)
+            > max(self._UPTIME_BEHIND_S, passed * self._UPTIME_BEHIND_SHARE)
         ):
             try:
                 self._up_since = (self._now() - timedelta(seconds=seconds)).replace(
