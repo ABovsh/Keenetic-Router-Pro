@@ -171,6 +171,10 @@ class KeeneticClientPolicySelect(ClientEntity, SelectEntity):
         if access == "deny":
             return DENY_POLICY_OPTION
 
+        if not host_info and not self.coordinator.data.get("host_policies_known", True):
+            # Not read yet; the device table tells only whether it is blocked.
+            return DENY_POLICY_OPTION if (self._client or {}).get("access") == "deny" else None
+
         if policy_id:
             # Unknown until the policy names are read: it is not the default.
             return self._id_to_display.get(policy_id)

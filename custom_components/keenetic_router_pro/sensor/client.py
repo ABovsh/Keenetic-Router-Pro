@@ -255,6 +255,12 @@ class KeeneticClientLastSeenSensor(ClientEntity, SensorEntity):
             default=None,
         ) is not None
 
+    def _handle_coordinator_update(self) -> None:
+        # Here, not in ``native_value``: that is not read while unavailable.
+        if is_client_online(self._client):
+            self._seen_at = None
+        super()._handle_coordinator_update()
+
     @staticmethod
     def _now() -> datetime:
         return datetime.now().astimezone()

@@ -36,7 +36,9 @@ from custom_components.keenetic_router_pro.select import (
     DENY_POLICY_OPTION,
     KeeneticClientPolicySelect,
 )
+from custom_components.keenetic_router_pro.sensor.client import KeeneticClientLastSeenSensor
 from custom_components.keenetic_router_pro.sensor.clients import KeeneticConnectedClientsSensor
+from custom_components.keenetic_router_pro.sensor.mesh import KeeneticMeshSystemStateSensor
 from custom_components.keenetic_router_pro.sensor.network import (
     KeeneticWanLinkDowntimeSensor,
     KeeneticWanPublicIpSensor,
@@ -452,3 +454,52 @@ async def test_an_unreadable_neighbour_table_is_not_an_empty_one() -> None:
     client._rci_get = client._rci_parse = read
     with pytest.raises(KeeneticApiError):
         await client.async_get_ip_neighbours()
+
+
+def test_last_seen_is_the_latest_departure_not_the_first() -> None:
+    """While the device is home the entity is unavailable, so nobody reads its value."""
+    away = {"mac": PHONE, "active": False, "link": "down", "last-seen": 4000}
+    coordinator = SimpleNamespace(data={"clients_by_mac": {PHONE: away}}, last_update_success=True)
+    sensor = KeeneticClientLastSeenSensor(coordinator, ENTRY, PHONE, "Phone")
+    sensor.async_write_ha_state = lambda: None
+    first = sensor.native_value
+    coordinator.data = {"clients_by_mac": {PHONE: {"mac": PHONE, "active": True, "link": "up", "last-seen": 1}}}
+    sensor._handle_coordinator_update()
+    assert not sensor.available
+    coordinator.data = {"clients_by_mac": {PHONE: {**away, "last-seen": 30}}}
+    sensor._handle_coordinator_update()
+    assert (sensor.native_value - first).total_seconds() > 3900
+
+
+async def test_nobody_arrives_when_the_first_device_table_is_late() -> None:
+    """The devices that were there all along are met, not announced."""
+    coordinator, session = await _started()
+    session.status[HOSTS] = session.status["show/ip/hotspot"] = 503
+    await _tick(coordinator, session)
+    mesh = KeeneticMeshSystemStateSensor(coordinator, ENTRY)
+    assert not mesh.available  # rather than "no_nodes"
+    session.status.clear()
+    session.payloads[HOSTS] = {"host": [{"mac": PHONE, "active": True, "link": "up"}]}
+    await _tick(coordinator, session)
+    assert coordinator.data["online_clients"]
+    assert not coordinator.data["connected_clients"]
+
+
+async def test_a_policy_is_unknown_until_the_saved_settings_are_read() -> None:
+    coordinator, session = await _started()
+    saved = "ip/hotspot/host"
+    session.payloads[HOSTS] = {"host": [{"mac": PHONE, "active": True, "link": "up", "access": "permit"}]}
+    session.payloads[saved] = {"host": [{"mac": PHONE, "access": "permit"}]}
+    session.status[saved] = 503
+    await _tick(coordinator, session)
+    policy = KeeneticClientPolicySelect(
+        coordinator, ENTRY, coordinator.client, PHONE, "Phone", None, {}
+    )
+    assert policy.current_option is None
+    session.payloads[HOSTS]["host"][0]["access"] = "deny"
+    await _tick(coordinator, session)
+    assert policy.current_option == DENY_POLICY_OPTION
+    session.payloads[HOSTS]["host"][0]["access"] = "permit"
+    session.status.clear()
+    await _tick(coordinator, session)
+    assert policy.current_option == "Default"

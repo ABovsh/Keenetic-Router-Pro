@@ -53,6 +53,7 @@ EXPECTED_COORDINATOR_KEYS = {
     "client_stats",
     "ndns",
     "host_policies",
+    "host_policies_known",
     "policies",
     "port_info",
     "ping_check_status",

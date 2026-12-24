@@ -20,10 +20,10 @@ git log.
 - **An internet connection that lost its address no longer turns unavailable.** It reads disconnected, its Downtime counts, and Public IP no longer shows 0.0.0.0.
 - **One missed ping check answer no longer looks like restored internet.** This happened when the router answered with nothing at all.
 - **An IPsec tunnel no longer reads disconnected when the router leaves out its status.** The last state stays for a few updates, then the tunnel turns unavailable.
-- **Connection Policy no longer falls back to Default or unknown while the router starts.** A blocked device also stays blocked if its settings could not be read.
-- **A mesh extender no longer appears twice when Home Assistant starts together with the router.** The second copy was named by its MAC address.
+- **Connection Policy no longer falls back to Default while the router starts.** It stays unknown until the settings are read, and a blocked device stays blocked.
+- **Home Assistant no longer misreads a router that is still starting.** A mesh extender could appear twice, everyone at home was announced as arriving, and Mesh System State read no nodes.
 - **The installed firmware version no longer goes blank after one missed reading.** The last known version stays.
-- **Bandwidth Limit no longer shows an old limit for a device that is away.** It keeps the last value read from the router.
+- **Last Seen shows the latest departure of a device, not the first one.** Bandwidth Limit also stops showing an old limit for a device that is away.
 
 ## 2.2.0 - 2026-12-22
 

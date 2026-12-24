@@ -57,7 +57,9 @@ async def test_startup_without_hotspot_waits_for_first_fresh_observation(
     assert await _tick(coordinator, session) == _expected(batch, "fast")
     assert coordinator.data["clients_stale"] is False
     assert coordinator.data["new_clients"] == set()
-    assert _PHONE in coordinator.data["connected_clients"]
+    # After an outage the first table is the baseline, as at any start.
+    assert _PHONE in coordinator.data["online_clients"]
+    assert (_PHONE in coordinator.data["connected_clients"]) is (status == 404)
 
 
 async def test_partial_startup_must_not_seed() -> None:

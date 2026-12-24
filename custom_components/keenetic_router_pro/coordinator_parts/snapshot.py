@@ -175,9 +175,10 @@ def _assemble_snapshot(
     previous_online = previous.get("online_clients", set())
     if not isinstance(previous_online, set):
         previous_online = set()
-    # On the very first tick every client looks like an arrival; the
-    # integration has simply never seen this network before.
+    # On the very first tick, and until the first device table, every client
+    # looks like an arrival; the integration has never seen this network.
     first_tick = not previous
+    first_table = not previous.get("clients_known", not first_tick)
     if not hotspot_fresh:
         # The hotspot table is the PREVIOUS tick's snapshot, re-merged
         # with this tick's neighbour data — diffing that invents
@@ -189,8 +190,8 @@ def _assemble_snapshot(
         connected_macs: set[str] = set()
         disconnected_macs: set[str] = set()
     else:
-        connected_macs = set() if first_tick else online_macs - previous_online
-        disconnected_macs = set() if first_tick else previous_online - online_macs
+        connected_macs = set() if first_table else online_macs - previous_online
+        disconnected_macs = set() if first_table else previous_online - online_macs
 
     default_wans = [
         wan_id
@@ -223,7 +224,7 @@ def _assemble_snapshot(
         "clients": primary.clients,
         "clients_stale": primary.clients_stale,
         "clients_fresh": primary.clients_fresh,
-        "clients_known": not primary.clients_stale or previous.get("clients_known", False),
+        "clients_known": hotspot_fresh or previous.get("clients_known", False),
         "_ip_neighbours": primary.ip_neighbours,
         "clients_by_mac": clients_by_mac,
         "wan_status": links.wan_status,
@@ -239,6 +240,9 @@ def _assemble_snapshot(
         "client_stats": client_stats,
         "ndns": primary.ndns,
         "host_policies": primary.host_policies,
+        "host_policies_known": (
+            Source.HOST_POLICIES in due and not primary.host_policies_failed
+        ) or previous.get("host_policies_known", False),
         "policies": primary.policies,
         "port_info": links.port_info,
         "ping_check_status": primary.ping_check_status,

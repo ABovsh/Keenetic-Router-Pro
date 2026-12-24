@@ -38,12 +38,13 @@ class KeeneticMeshSystemStateSensor(SourceFreshnessMixin, ControllerEntity, Sens
         return f"{self._entry_id}_mesh_system_state"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         """Return the overall mesh system state."""
         mesh_nodes = self.coordinator.data.get("mesh_nodes", [])
 
         if not mesh_nodes:
-            return "no_nodes"
+            # Extenders are found in the device table: before it, nobody knows.
+            return "no_nodes" if self.coordinator.data.get("clients_known", True) else None
 
         valid_nodes = [node for node in mesh_nodes if isinstance(node, dict)]
         if not valid_nodes:
