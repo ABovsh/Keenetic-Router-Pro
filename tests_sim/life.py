@@ -1107,6 +1107,10 @@ class Life:
             return
         version = router.offer
         said = await self.press("firmware_update")
+        for name, since in self.down_since.items():
+            if since is not None:
+                # One poll spans its reboot, in a minute that is not watched here.
+                self.down_high[name] += FAST
         self.spans.clear()
         self.troubles["all"].note(self.clock.monotonic(), True)  # it was rebooting meanwhile
         if said is None and router.title != version:

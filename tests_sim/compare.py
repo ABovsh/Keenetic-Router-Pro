@@ -83,17 +83,20 @@ def first_difference(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str
     soon trouble makes a thing unavailable depends on the second of the poll,
     and the rules hold the limits of it.
     """
-    for before, after in zip(old["snapshots"], new["snapshots"], strict=False):
+    earlier: set[str] = set()
+    pairs = list(zip(old["snapshots"], new["snapshots"], strict=False))
+    for index, (before, after) in enumerate(pairs):
         calm = before["calm"] and after["calm"]
-        names = before["states"].keys() | after["states"].keys()
         found = [
             (name, before["states"].get(name), after["states"].get(name), after["minute"])
-            for name in sorted(names)
+            for name in sorted(before["states"].keys() | after["states"].keys())
             if not alike(name, before["states"].get(name), after["states"].get(name))
             and (calm or "unavailable" not in (before["states"].get(name), after["states"].get(name)))
         ]
-        if found:
-            return found
+        # Seen once, it is the same news a poll apart; a life ends in calm.
+        if lasting := [row for row in found if row[0] in earlier or index == len(pairs) - 1]:
+            return lasting
+        earlier = {row[0] for row in found}
     for before, after in zip(old["commands"] + [None], new["commands"] + [None], strict=False):
         if before != after:
             return [("commands", before, after, 0.0)]
