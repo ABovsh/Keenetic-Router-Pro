@@ -16,6 +16,14 @@ class KeeneticApiError(Exception):
         self.status = status
 
 
+class KeeneticConnectionError(KeeneticApiError):
+    """No reply at all: a timeout or a broken connection.
+
+    The message is all that is known. The original error may hold the request
+    headers, so it is not chained and cannot be asked later.
+    """
+
+
 class KeeneticAuthError(KeeneticApiError):
     """Authentication failed."""
 

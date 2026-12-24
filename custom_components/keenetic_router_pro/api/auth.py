@@ -178,7 +178,8 @@ class _AuthMixin:
                     text = await get_resp.text()
                     raise KeeneticApiError(
                         f"Unexpected status during challenge GET ({get_resp.status}): "
-                        f"{_response_summary(text)}"
+                        f"{_response_summary(text)}",
+                        status=get_resp.status,
                     )
 
                 challenge = get_resp.headers.get("X-NDM-Challenge")
@@ -378,15 +379,19 @@ class _AuthMixin:
     async def _authenticate_and_advance(self) -> None:
         try:
             await self._async_authenticate_configured()
-        except KeeneticAuthError:
+        except KeeneticAuthError as rejection:
             # KeeneticOS 5.2 can reject Basic on the router's own web port
             # while a KeenDNS RCI alias still needs it. Try the other
             # scheme once before treating this as a credential rejection.
             self._use_challenge_auth = not self._use_challenge_auth
             try:
                 await self._async_authenticate_configured()
-            except (KeeneticApiError, asyncio.CancelledError):
+            except (KeeneticApiError, asyncio.CancelledError) as err:
                 self._use_challenge_auth = not self._use_challenge_auth
+                if not self._use_challenge_auth and getattr(err, "status", None) in (404, 405):
+                    # Older firmware has no challenge page to ask, so its
+                    # answer to Basic stands: the password is wrong.
+                    raise rejection from None
                 raise
         self._auth_generation = _AuthGeneration(self._auth_generation.number + 1)
 

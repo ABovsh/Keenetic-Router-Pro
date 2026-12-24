@@ -366,10 +366,12 @@ async def test_client_and_selector_demand(
 async def test_ipsec_capability_latches_off(batch: bool) -> None:
     coordinator, session = await _warm(batch)
     session.status.update({"show/ipsec": 404, "crypto/map": 404})
-    coordinator._refresh_count = 3
     # Batch firmware omits the unavailable child, so both endpoints can return 404.
     probe = Counter([_get("show/ipsec")]) if batch else Counter()
-    assert await _tick(coordinator, session) == _expected(batch, "slow") + probe
+    # Both have worked, so the first answers are read as a gap.
+    for _ in range(4):
+        coordinator._refresh_count = 3
+        assert await _tick(coordinator, session) == _expected(batch, "slow") + probe
     coordinator._refresh_count = 9
     assert await _tick(coordinator, session) == _expected(batch, "IPsec latched off")
 

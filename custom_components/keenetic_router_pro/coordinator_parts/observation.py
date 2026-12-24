@@ -8,7 +8,7 @@ from typing import Any
 
 from aiohttp import ClientConnectionError
 
-from ..api import KeeneticApiError, KeeneticAuthError
+from ..api import KeeneticApiError, KeeneticAuthError, KeeneticConnectionError
 from ..const import ROUTER_OBSERVATION_CURRENT, ROUTER_OBSERVATION_DELAYED, ROUTER_OBSERVATION_UNREACHABLE
 from .fetching import BACKOFF_INTERVAL_SECONDS, CRITICAL_FETCH_GRACE_TICKS
 
@@ -21,6 +21,8 @@ _INTERFACE_FIELDS = {"id", "interface-name", "type", "state", "link"}
 
 def _lost_transport(error: Any) -> bool:
     """Recognize missing transport evidence without inspecting error text."""
+    if isinstance(error, KeeneticConnectionError):
+        return True
     if isinstance(error, KeeneticApiError):
         if error.status is not None:
             return False

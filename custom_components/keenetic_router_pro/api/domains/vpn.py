@@ -15,10 +15,9 @@ from ...const import (
     LINK_STATE_UP,
     VPN_INTERFACE_TYPES,
 )
-from ...utils import coerce_byte_count, first_present
+from ...utils import coerce_bool, coerce_byte_count, first_present
 from ..errors import KeeneticApiError
 from ..helpers import (
-    _is_endpoint_missing,
     _normalize_interfaces,
     _validate_cli_arg,
 )
@@ -268,27 +267,31 @@ class VpnMixin:
         if isinstance(config, asyncio.CancelledError):
             raise config
 
-        status_missing = isinstance(status_data, BaseException) and _is_endpoint_missing(status_data)
-        config_missing = isinstance(config, BaseException) and _is_endpoint_missing(config)
+        absent = {}
+        for path, result in (("show/ipsec", status_data), ("crypto/map", config)):
+            if isinstance(result, BaseException):
+                absent[path] = self._path_absent(path, result)
+            else:
+                self._path_answered(path)
+        status_missing = absent.get("show/ipsec", False)
+        config_missing = absent.get("crypto/map", False)
         if status_missing and config_missing:
             self._crypto_map_supported = False
             _LOGGER.debug("No IPsec component on this router; not polling it again")
             return {}
-        for result in (status_data, config):
-            if isinstance(result, BaseException) and not _is_endpoint_missing(result):
+        for result, missing in ((status_data, status_missing), (config, config_missing)):
+            if isinstance(result, BaseException) and not missing:
                 raise result
         self._crypto_map_supported = True
 
-        status: Dict[str, Dict[str, Any]] = {}
-        if isinstance(status_data, dict):
-            text = status_data.get("ipsec_statusall")
-            if isinstance(text, str) and text:
-                status = self._parse_ipsec_statusall(text)
-
-        return merge_crypto_map_config(
-            status,
-            {} if isinstance(config, BaseException) else _crypto_map_config_entries(config),
-        )
+        entries = {} if isinstance(config, BaseException) else _crypto_map_config_entries(config)
+        text = status_data.get("ipsec_statusall") if isinstance(status_data, dict) else None
+        if not isinstance(text, str) and any(coerce_bool(row.get("enable")) for row in entries.values()):
+            # A running service always reports. Without the report a tunnel
+            # that is switched on is in an unknown state, not down.
+            raise KeeneticApiError("show/ipsec answered without its report")
+        status = self._parse_ipsec_statusall(text) if isinstance(text, str) and text else {}
+        return merge_crypto_map_config(status, entries)
 
 
     async def async_set_crypto_map_enabled(

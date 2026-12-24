@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..utils import coerce_byte_count, first_present, wan_link_is_up
+from ..utils import coerce_byte_count, first_present, usable_ip, wan_link_is_up
 from .derived import counter_rate_bytes_per_second, order_wan_interfaces
 from .fetching import OPTIONAL_FETCH_GRACE_ATTEMPTS
 
@@ -80,6 +80,10 @@ def resolve_wan_observations(
             wan["internet_access"] = False
             if wan_id not in unmonitored and (ping_check_failed or passing is not False):
                 _stamp_ping_check(wan, None)
+        elif interfaces_fresh and not ping_check_failed and passing is None and not usable_ip(wan.get("ip")):
+            # The router checks nothing on a line without an address: that is
+            # no internet, not a missing verdict.
+            wan["internet_access"] = False
         elif wan_id not in unmonitored and (ping_check_failed or passing is None):
             fresh = False
             wan["internet_access"] = None

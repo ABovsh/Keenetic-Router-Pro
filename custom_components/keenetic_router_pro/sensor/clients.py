@@ -17,8 +17,9 @@ def _clients_known(data: dict[str, Any]) -> bool:
     return data.get("clients_known", True)
 
 
-class KeeneticConnectedClientsSensor(ControllerEntity, SensorEntity):
+class KeeneticConnectedClientsSensor(SourceFreshnessMixin, ControllerEntity, SensorEntity):
     """Connected clients count sensor."""
+    _freshness_key = "clients_fresh"
     _attr_has_entity_name = True
     _attr_translation_key = "connected_clients"
     _attr_icon = "mdi:devices"
@@ -76,6 +77,10 @@ class KeeneticRouterClientsSensor(SourceFreshnessMixin, ControllerEntity, Sensor
         if isinstance(associations, dict):
             return int(associations.get("total") or 0)
         return 0
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.coordinator.data.get("clients_fresh", True))
 
     @property
     def native_value(self) -> int | None:

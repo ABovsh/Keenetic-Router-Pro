@@ -27,6 +27,7 @@ class _PrimaryData:
     interfaces: dict[str, Any]
     clients: list[dict[str, Any]]
     clients_stale: bool
+    clients_fresh: bool
     ip_neighbours: list[dict[str, Any]]
     mesh_nodes: list[dict[str, Any]]
     mesh_nodes_fresh: bool
@@ -221,6 +222,7 @@ def _assemble_snapshot(
         "vpn_tunnels": links.vpn_tunnels,
         "clients": primary.clients,
         "clients_stale": primary.clients_stale,
+        "clients_fresh": primary.clients_fresh,
         "clients_known": not primary.clients_stale or previous.get("clients_known", False),
         "_ip_neighbours": primary.ip_neighbours,
         "clients_by_mac": clients_by_mac,

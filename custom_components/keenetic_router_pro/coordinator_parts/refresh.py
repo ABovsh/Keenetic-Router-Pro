@@ -34,6 +34,8 @@ class PendingRefreshes:
     """Request generations captured at the start of a tick."""
 
     host_policies: int | None = None
+    # No policy names are known yet, and the next regular read is far away.
+    policies: bool = False
     full: int | None = None
     mesh: int | None = None
     # A scheduled firmware check can fail without an explicit request pending.
@@ -82,8 +84,8 @@ class RefreshPlan:
             due.add(Source.HOST_POLICIES)
         if self.very_slow_refresh:
             due.update((Source.VERSION, Source.NDNS))
-            if needs_policies:
-                due.add(Source.POLICIES)
+        if needs_policies and (self.very_slow_refresh or self.pending.policies):
+            due.add(Source.POLICIES)
         if self.ipsec_status_refresh:
             due.add(Source.IPSEC)
         if self.update_check_refresh:

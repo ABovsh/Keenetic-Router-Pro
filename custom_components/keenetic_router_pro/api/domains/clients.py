@@ -34,9 +34,26 @@ def _permitted_lines(permit: Any) -> List[str]:
     ]
 
 
+# Empty device tables to read as a glitch after one with rows.
+_EMPTY_HOST_TABLES = 3
+
+
 class ClientsMixin:
     # Lines and balancing of each policy, kept from the last policy read.
     policy_routes: Dict[str, Dict[str, Any]] = {}
+
+    def _note_host_rows(self, items: List[Dict[str, Any]]) -> None:
+        """Doubt an empty table for a few reads if it listed registered devices.
+
+        Those keep their rows while they are away; only a visitor's row goes.
+        """
+        if items:
+            self._host_rows_registered = any(coerce_bool(item.get("registered")) for item in items)
+            self._empty_host_tables = 0
+        elif self._host_rows_registered:
+            self._empty_host_tables += 1
+            if self._empty_host_tables <= _EMPTY_HOST_TABLES:
+                raise KeeneticApiError("The device table came back empty")
 
     async def async_get_clients(self) -> List[Dict[str, Any]]:
         self._hotspot_read_unsupported = False
@@ -53,16 +70,21 @@ class ClientsMixin:
                 last_data = data
             except KeeneticApiError as err:
                 _LOGGER.debug("hotspot subpath %s failed: %s", subpath, err)
-                if not _is_endpoint_missing(err):
+                if subpath in self._paths_seen or not _is_endpoint_missing(err):
                     raise
                 # Latch this subpath off so we stop hitting an endpoint
                 # the firmware does not expose every coordinator tick.
                 self._hotspot_subpath_skip.add(subpath)
                 continue
 
+            if data and not isinstance(data, (dict, list)):
+                raise KeeneticApiError(f"Invalid {subpath} payload")
+            self._path_answered(subpath)
             successful_fetch = True
             items = _nested_dict_items(data, "hosts", "host", "items")
 
+            if subpath == RCI_HOTSPOT_HOST_PATHS[0]:
+                self._note_host_rows(items)
             if items:
                 return items
 
@@ -178,9 +200,10 @@ class ClientsMixin:
         try:
             data = await self._rci_get("ip/policy")
         except KeeneticApiError as err:
-            if _is_endpoint_missing(err):
+            if self._core_path_absent("ip/policy", err):
                 return {}
             raise
+        self._path_answered("ip/policy")
         if not data or not isinstance(data, dict):
             return {}
 
@@ -208,12 +231,13 @@ class ClientsMixin:
         try:
             data = await self._rci_get("ip/hotspot/host")
         except KeeneticApiError as err:
-            if _is_endpoint_missing(err):
+            if self._core_path_absent("ip/hotspot/host", err):
                 return {}
             # Transient failures must propagate so the coordinator keeps
             # the previous snapshot instead of collapsing to {} (which
             # would show "Default" on every client policy select).
             raise
+        self._path_answered("ip/hotspot/host")
         if not data:
             return {}
 

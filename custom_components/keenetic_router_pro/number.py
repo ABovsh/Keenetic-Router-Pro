@@ -118,6 +118,9 @@ class KeeneticClientRateLimitNumber(ClientEntity, NumberEntity, RestoreEntity):
                 self._pending_polls = 0
             else:
                 self._pending_polls -= 1
+        if not self._pending_polls and self._router_limit is not None:
+            # A device that is away has no row: keep what the router said last.
+            self._limit_kbps = self._router_limit
         super()._handle_coordinator_update()
 
     async def async_added_to_hass(self) -> None:

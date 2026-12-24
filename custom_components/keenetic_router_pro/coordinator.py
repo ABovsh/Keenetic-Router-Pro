@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import KeeneticAuthError, KeeneticClient
+from .api import KeeneticApiError, KeeneticAuthError, KeeneticClient
 from .api.errors import KeeneticRciBlockedError
 from .api.helpers import _is_endpoint_missing, _normalize_interfaces
 from .const import DEFAULT_REQUEST_TIMEOUT, DOMAIN, FAST_SCAN_INTERVAL
@@ -152,6 +152,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # clears the pending flag if no NEWER request arrived while the
         # fetch was in flight (two rapid policy changes within one tick).
         self._host_policies_refresh_token = 0
+        self._policies_retry = False
         # One-shot request to run EVERY fetch tier on the next tick, armed by
         # ``async_request_refresh`` by default. Uses the same pending/token
         # pair as the host-policies request.
@@ -301,6 +302,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if getattr(self, "_host_policies_refresh_pending", False)
                     else None
                 ),
+                policies=getattr(self, "_policies_retry", False),
                 full=(
                     getattr(self, "_full_refresh_token", 0)
                     if getattr(self, "_full_refresh_pending", False)
@@ -439,6 +441,10 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._critical_fail_backoff_count = 0
                 self.update_interval = timedelta(seconds=FAST_SCAN_INTERVAL)
 
+            if Source.POLICIES in due:
+                self._policies_retry = (
+                    isinstance(reads.policies, BaseException) and not primary.policies
+                )
             if primary.host_policies_failed:
                 self._host_policies_refresh_pending = True
             elif (
@@ -568,6 +574,10 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return_exceptions=True,
         )
         reads = _PrimaryReads(*values)
+        if reads.interfaces and not isinstance(reads.interfaces, (dict, BaseException)):
+            # Published, it would break the entities, and an entity that
+            # raises while it is updated ends the polling for good.
+            reads.interfaces = KeeneticApiError("Invalid show/interface payload")
         # Resolve hosts now so mesh can reuse the hotspot payload.
         clients = reads.clients
         if isinstance(clients, asyncio.CancelledError):
@@ -627,7 +637,10 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # every entity for one tick. ``previous_system`` is the previously
         # published merged system dict; ``version`` re-merges on top below.
         system = ok("system_info", reads.system, dict(previous_system))
-        version = ok("current_version", reads.version, {})
+        known_version = {
+            key: previous_system[key] for key in _VERSION_CACHE_KEYS if key in previous_system
+        }
+        version = ok("current_version", reads.version, known_version) or known_version
         available_version_failed = isinstance(reads.version_available, BaseException)
         version_available = ok("available_version", reads.version_available, None)
         interfaces = ok("interfaces", reads.interfaces, dict(previous.get("interfaces", {})))
@@ -644,6 +657,9 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             reads.ip_neighbours,
             previous.get("_ip_neighbours", []) if neighbours_fresh else [],
             silent=True,
+        )
+        clients_fresh = self._source_is_fresh(
+            "clients", attempted=Source.HOSTS in due, failed=reads.clients_stale
         )
         clients = merge_clients_with_neighbours(reads.clients, ip_neighbours)
         # On a transient mesh fetch failure keep the previous snapshot:
@@ -713,6 +729,7 @@ class KeeneticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             interfaces=interfaces,
             clients=clients,
             clients_stale=reads.clients_stale,
+            clients_fresh=clients_fresh,
             ip_neighbours=ip_neighbours,
             mesh_nodes=mesh_nodes,
             mesh_nodes_fresh=mesh_nodes_fresh,

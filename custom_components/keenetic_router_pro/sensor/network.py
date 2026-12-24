@@ -33,6 +33,7 @@ from ..utils import (
     coerce_byte_count,
     coerce_float,
     coerce_seconds,
+    usable_ip,
     wan_link_is_up,
 )
 
@@ -329,7 +330,7 @@ class KeeneticWanPublicIpSensor(_WanSensorBase):
         wan = self._wan
         if not wan:
             return None
-        return wan.get("ip")
+        return usable_ip(wan.get("ip"))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:

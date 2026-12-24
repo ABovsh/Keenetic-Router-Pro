@@ -19,7 +19,7 @@ from ...const import (
 )
 from ...utils import coerce_bool, usable_ip
 from ..errors import KeeneticApiError
-from ..helpers import _dict_items, _is_endpoint_missing, _normalize_interfaces, iface_label
+from ..helpers import _dict_items, _normalize_interfaces, iface_label
 from ..parsers.wan import (
     derive_wan_enabled,
     derive_wan_internet_access,
@@ -29,8 +29,6 @@ from ..parsers.wan import (
 
 _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.wan")
 
-# "Not found" answers to read as a gap before ping check counts as removed.
-_PING_CHECK_MISSES = 3
 
 
 class WanMixin:
@@ -307,22 +305,19 @@ class WanMixin:
         except asyncio.CancelledError:
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
-            missing = _is_endpoint_missing(err)
-            if missing:
-                self._ping_check_misses += 1
-                # A path that worked may be gone for a moment; only a lasting
-                # absence means that the router stopped checking its lines.
-                missing = (
-                    self._ping_check_supported is None
-                    or self._ping_check_misses > _PING_CHECK_MISSES
-                )
-            if missing:
+            if self._path_absent("show/ping-check", err):
                 self._ping_check_supported = False
             elif raise_on_failure:
                 raise
             _LOGGER.debug("show/ping-check unavailable: %s", err)
             return {}
-        self._ping_check_misses = 0
+        if data:
+            self._path_answered("show/ping-check")
+        elif not self._path_absent("show/ping-check", KeeneticApiError("not found")):
+            # A router that checks its lines lists at least one profile.
+            if raise_on_failure:
+                raise KeeneticApiError("Empty show/ping-check payload")
+            return {}
         invalid = "Invalid show/ping-check payload"
         if not isinstance(data, dict) or (data and "pingcheck" not in data):
             if raise_on_failure:

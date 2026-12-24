@@ -9,11 +9,16 @@ import asyncio
 import base64
 import logging
 
-from ..const import DEFAULT_REQUEST_TIMEOUT, DOMAIN
+from ..const import CAPABILITY_BOOT_GRACE_S, DEFAULT_REQUEST_TIMEOUT, DOMAIN
 from ..utils import mask_identifier
 from .auth import _AuthGeneration
 from .constants import RCI_ROOT, _RCI_PARSE_ERROR_RE
-from .errors import KeeneticApiError, KeeneticAuthError, KeeneticRciBlockedError
+from .errors import (
+    KeeneticApiError,
+    KeeneticAuthError,
+    KeeneticConnectionError,
+    KeeneticRciBlockedError,
+)
 from .helpers import (
     _extract_command_messages,
     _inline_error,
@@ -29,6 +34,15 @@ _LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.api.transport")
 
 # Idempotent reads that several consumers of one refresh may issue.
 _SHARED_TICK_READS = frozenset({"ip/hotspot/host"})
+# "Not found" answers to read as a gap before a path that worked counts as gone.
+_PATH_MISSES = 3
+# Unanswered requests of one refresh, none answered, after which it stops asking.
+_TICK_LOSSES = 2
+
+
+def _is_read(method: str, json: Any) -> bool:
+    """A composite POST and a ``show`` command read; other commands change."""
+    return method == "GET" or isinstance(json, dict) or str(json).startswith("show ")
 
 
 class _Transport:
@@ -87,8 +101,13 @@ class _Transport:
         self._mws_members_seen: bool = False
         self._crypto_map_supported: bool | None = None
         self._ping_check_supported: bool | None = None
-        # Consecutive "not found" answers from a ping-check path that worked.
-        self._ping_check_misses: int = 0
+        # Paths that have answered (a session fact: a reboot must not clear
+        # it), and their consecutive "not found" answers since.
+        self._paths_seen: set[str] = set()
+        self._path_misses: dict[str, int] = {}
+        # Empty answers in a row from a device table that had registered rows.
+        self._host_rows_registered = False
+        self._empty_host_tables = 0
         self._ndns_supported: bool | None = None
         # Hotspot host RCI subpaths that have responded "not found" — skip
         # them on subsequent polls so we stop spamming the router log.
@@ -117,6 +136,9 @@ class _Transport:
         # In-flight reads shared by concurrent consumers within one refresh;
         # None outside a refresh so commands and flows always read afresh.
         self._tick_reads: Dict[str, asyncio.Task] | None = None
+        # Requests without a reply in this refresh; None outside a refresh and
+        # from its first reply on.
+        self._tick_losses: int | None = None
         # Serialise authentication refreshes so concurrent RCI calls do not
         # race on `_auth_header` / `_authenticated`.
         self._auth_lock: asyncio.Lock = asyncio.Lock()
@@ -133,11 +155,35 @@ class _Transport:
         self._mws_member_supported = None
         self._crypto_map_supported = None
         self._ping_check_supported = None
-        self._ping_check_misses = 0
+        self._path_misses = {}
         self._ndns_supported = None
         self._hotspot_subpath_skip = set()
         self._iface_stat_get_only = None
         self._rci_batch_supported = None
+
+    def _path_answered(self, path: str) -> None:
+        self._paths_seen.add(path)
+        self._path_misses.pop(path, None)
+
+    def _path_absent(self, path: str, err: BaseException) -> bool:
+        """Whether ``err`` says that this router has no such path.
+
+        A path that has worked may be gone for a moment, as while the router
+        starts its services; only a lasting absence counts.
+        """
+        if not _is_endpoint_missing(err):
+            return False
+        misses = self._path_misses[path] = self._path_misses.get(path, 0) + 1
+        return path not in self._paths_seen or misses > _PATH_MISSES
+
+    def _core_path_absent(self, path: str, err: BaseException) -> bool:
+        """The same for a part of the system that nobody can remove.
+
+        Once it has answered it exists, and right after a boot it may only be
+        late.
+        """
+        booting = self._last_seen_uptime is not None and self._last_seen_uptime < CAPABILITY_BOOT_GRACE_S
+        return _is_endpoint_missing(err) and path not in self._paths_seen and not booting
 
     @property
     def host(self) -> str:
@@ -184,6 +230,9 @@ class _Transport:
         """Perform a raw HTTP request to Keenetic."""
         if self._session is None:
             raise KeeneticApiError("ClientSession is not set")
+        if (self._tick_losses or 0) >= _TICK_LOSSES and _is_read(method, json):
+            # Waiting out every timeout would keep old values up for minutes.
+            raise KeeneticConnectionError(f"No reply from the router; {path} was not asked for")
 
         await self._ensure_auth()
 
@@ -210,6 +259,7 @@ class _Transport:
                     headers=headers,
                     allow_redirects=self._access_token is None,
                 )
+                self._tick_losses = None
                 async with resp:
                     if self._access_token is not None:
                         await self._check_token_response(resp)
@@ -244,10 +294,13 @@ class _Transport:
                         resp, path, allow_text=allow_text, generation=retry_generation
                     )
         except asyncio.TimeoutError:
-            raise KeeneticApiError(f"Timeout for {path}") from None
+            if self._tick_losses is not None:
+                self._tick_losses += 1
+            raise KeeneticConnectionError(f"Timeout for {path}") from None
         except aiohttp.ClientError as err:
             # aiohttp errors can include request_info with the full headers.
-            raise KeeneticApiError(f"Connection error: {type(err).__name__}") from None
+            kind = KeeneticConnectionError if isinstance(err, aiohttp.ClientConnectionError) else KeeneticApiError
+            raise kind(f"Connection error: {type(err).__name__}") from None
 
     def _redact_token(self, text: str) -> str:
         """A router or proxy may echo a credential in an unlabelled error."""
@@ -358,10 +411,12 @@ class _Transport:
         """Start a refresh: no prefetched tree yet, reads shared from here."""
         self._tick_cache = None
         self._tick_reads = {}
+        self._tick_losses = 0
 
     def clear_tick_cache(self) -> None:
         """Drop the prefetched tree and shared reads at the end of a refresh."""
         self._tick_cache = None
+        self._tick_losses = None
         self._clear_tick_reads()
 
     def _clear_tick_reads(self) -> None:

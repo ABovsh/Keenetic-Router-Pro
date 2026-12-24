@@ -24,7 +24,6 @@ def _client() -> KeeneticClient:
         ({"host": [{"mac": "AA:BB:CC:00:00:01", "active": "yes"}]}, 1),
         ({"host": {"mac": "AA:BB:CC:00:00:01", "active": "yes"}}, 1),
         ({}, 0),
-        ("bad", 0),
     ],
 )
 async def test_async_get_clients_accepts_list_dict_and_blank_payloads(
@@ -34,6 +33,14 @@ async def test_async_get_clients_accepts_list_dict_and_blank_payloads(
     client._rci_get = AsyncMock(return_value=payload)
 
     assert len(await client.async_get_clients()) == expected
+
+
+async def test_async_get_clients_rejects_an_answer_that_is_no_table() -> None:
+    client = _client()
+    client._rci_get = AsyncMock(return_value="bad")
+
+    with pytest.raises(KeeneticApiError):
+        await client.async_get_clients()
 
 
 async def test_async_get_ip_neighbours_filters_malformed_rows_and_requires_mac() -> None:

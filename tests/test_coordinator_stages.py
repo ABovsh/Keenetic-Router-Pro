@@ -565,7 +565,7 @@ async def test_coordinator_wan_ping_check_false_overrides_internet_access() -> N
 
 async def test_coordinator_pending_ping_check_has_no_fresh_wan_observation() -> None:
     client = StageFixtureClient()
-    client.wan_interfaces[1]["link_state"] = "up"
+    client.wan_interfaces[1] |= {"link_state": "up", "ip": "192.0.2.9"}
 
     data = await _updated_data(_coordinator(client))
 

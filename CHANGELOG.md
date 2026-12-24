@@ -8,6 +8,22 @@ Entries are written for end users (HACS installs); each release is grouped by
 what you actually notice on your dashboard. For per-commit detail, see the
 git log.
 
+## Unreleased
+
+### 🐛 Fixed
+
+- **One malformed router answer no longer stops all updates.** Entities used to stay unavailable until Home Assistant restarted.
+- **A changed password on older firmware no longer shows everyone as away.** On routers with Basic sign-in only, Home Assistant now asks for the new password.
+- **People no longer leave home when the router's device table goes missing.** They turn unavailable until it returns; before, they could stay away until the router restarted. Connected Clients also stops showing an old number.
+- **Router observation no longer stays on delayed when the router is gone.** It now reads unreachable.
+- **Old values no longer stay up for a quarter of an hour when a router goes silent.** Entities now turn unavailable after about seven minutes.
+- **An internet connection that lost its address no longer turns unavailable.** It reads disconnected, its Downtime counts, and Public IP no longer shows 0.0.0.0.
+- **One missed ping check answer no longer looks like restored internet.** This happened when the router answered with nothing at all.
+- **An IPsec tunnel no longer reads disconnected when the router leaves out its status.** The last state stays for a few updates, then the tunnel turns unavailable.
+- **Connection Policy no longer falls back to Default or unknown while the router starts.** A blocked device also stays blocked if its settings could not be read.
+- **The installed firmware version no longer goes blank after one missed reading.** The last known version stays.
+- **Bandwidth Limit no longer shows an old limit for a device that is away.** It keeps the last value read from the router.
+
 ## 2.2.0 - 2026-12-22
 
 ### ✨ Added
