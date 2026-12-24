@@ -15,12 +15,14 @@ from the router's own state. Then:
 
 from __future__ import annotations
 
+import asyncio
 import signal
 from collections import Counter, deque
 from datetime import datetime
+from functools import cache
 from typing import Any
 
-from .router import HOST, FAMILIES, Client, Router, make_router, second_router
+from .router import HOST, NAMED_HOST, FAMILIES, Client, Router, make_router, second_router
 from .world import DOMAIN, Clock, World, run_world
 
 CHUNK = 20.0
@@ -56,13 +58,15 @@ SOURCES = {
     "mesh_": ("show/mws/member", "show/ip/hotspot/host"),
     "cmap_": ("show/ipsec", "crypto/map"),
     "connected": ("show/ping-check",),
-    "bytes": ("show/interface/stat",),
-    "throughput": ("show/interface/stat",),
+    "bytes": ("show/interface/stat", "one stat"),
+    "throughput": ("show/interface/stat", "one stat"),
+    "mesh_system_state": ("show/mws/member", "show/ip/hotspot/host"),
     "controller_update": ("components/check-update", "show/version"),
     "firmware_update": ("components/check-update", "show/version"),
 }
 
 
+@cache
 def sources(name: str) -> tuple[str, ...]:
     if name.endswith("_policy"):
         return SOURCES["policy"]
@@ -93,6 +97,9 @@ class Truth:
         if self.kind == "word":
             return shown == self.value or isinstance(self.value, tuple) and shown in self.value
         try:
+            if self.kind == "counter":
+                # Held back until it moved enough, but never ahead of the router.
+                return self.value - self.room - DEADBAND <= float(shown) <= self.value + self.room
             if self.kind == "moment":
                 return abs(datetime.fromisoformat(shown).timestamp() - self.value) <= self.room
             return abs(float(shown) - self.value) <= self.room
@@ -147,6 +154,8 @@ class Life:
         self.history: dict[str, deque] = {}
         self.troubles: dict[str, Trouble] = {}
         self.no_answer = Trouble(now)
+        self.outside = Trouble(now)
+        self.spans: dict[tuple[str, ...], tuple[float, float]] = {}
         self.started = now
         self.seen_changes = self.seen_events = self.seen_commands = 0
         self.shown: dict[str, str] = {}
@@ -156,6 +165,8 @@ class Life:
         # Settings a person made, by the router's own name for them.
         self.wanted: dict[tuple[str, str], Any] = {}
         self.held: dict[str, tuple[str, float]] = {}
+        # Controls whose command failed: they owe the router's own value.
+        self.owed: dict[str, tuple[float, float]] = {}
         # What Home Assistant has been told of, or would tell next.
         self.told_default: Any = "nothing"
         self.told_home: set[str] | None = None
@@ -211,6 +222,7 @@ class Life:
             found[f"wifi_{ap}"] = Truth(on(router.is_up(ap)))
         for name in router.vpns:
             found[f"vpn_{name}"] = Truth(on(router.is_up(name)))
+        found |= self.whole_truth(home, up, default)
         for mac in self.plan["tracked"]:
             found |= self.client_truth(mac, up)
         if self.plan.get("sensors", "full") != "full":
@@ -224,6 +236,7 @@ class Life:
             found[name + "enabled"] = Truth(on(tunnel.name not in router.running["tunnels_off"]), lag=SLOW)
             state = "PHASE2_ESTABLISHED" if works else ("CONNECTING", "UNDEFINED", "DOWN")
             found[name + "state"] = Truth(state, lag=SLOW)
+            found[name + "ike_state"] = Truth("ESTABLISHED", kind="word" if works else "any", lag=SLOW)
         for node in router.nodes.values():
             name = f"mesh_{node.cid.replace('-', '_')}_"
             found[name + "connect_v2"] = Truth(on(node.online and default is not None), lag=SLOW)
@@ -233,6 +246,44 @@ class Life:
             found[name + "uptime_v2"] = Truth(
                 self.at_time(node.booted), kind="moment" if settled else "any", room=120, lag=SLOW,
             )
+        return found
+
+    def whole_truth(self, home: set[str], up: bool, default: str | None) -> dict[str, Truth]:
+        """What is said about the router as a whole."""
+        router = self.router
+        nodes = list(router.nodes.values())
+        working = [node for node in nodes if node.online and default is not None]
+        mesh = "down" if not working else "ok" if len(working) == len(nodes) else "problem"
+        addressed = any(other.addressed for other in router.lines.values())
+        found = {
+            # Of the main line, whichever carries the traffic.
+            "wan_status": Truth(("connected", "link_up", "down") if addressed and up else ("link_up", "down")),
+            "mem_usage": Truth("50"),
+            "wifi_24_temperature": Truth(58, kind="number"),
+            "wifi_5_temperature": Truth(61, kind="number"),
+            # Every failover that was announced, and none twice; a crash loses the last ones.
+            "wan_failover_count": Truth(
+                sum(name == "wan_failover" for _when, name, _data in self.world.events),
+                kind="any" if self.crashes else "number",
+            ),
+            **{f"port_{port}": Truth("up" if port <= 2 else "down") for port in range(1, 5)},
+        }
+        main = max(router.lines.values(), key=lambda other: other.priority)
+        found["pppoe_uptime"] = Truth(
+            self.at_time(main.up_since or 0.0), kind="moment" if main.addressed and up else "any", room=90,
+        )
+        if nodes:
+            found["mesh_system_state"] = Truth(mesh, lag=SLOW)
+        if self.reads_clients:
+            behind = sum(node.online for node in nodes)
+            # Devices are counted every minute, the extenders' own every three.
+            found["router_clients_v2"] = Truth(max(len(home) - behind, 0), kind="number", lag=SLOW)
+        for node in nodes:
+            name = f"mesh_{node.cid.replace('-', '_')}_"
+            found[name + "clients_v2"] = Truth(int(node.online), kind="number", lag=SLOW)
+            found[name + "cpu_load_v2"] = Truth(1, kind="number" if node.online else "any", lag=SLOW)
+            found[name + "memory_v2"] = Truth(36, kind="number" if node.online else "any", room=1, lag=SLOW)
+            found[name + "port_0_v2"] = Truth("up", kind="word" if node.online else "any", lag=SLOW)
         return found
 
     @property
@@ -257,19 +308,28 @@ class Life:
         if line.addressed and up:
             rate = line.rate * 8 if line.id == default and line.provider else 0.0
             counters = {
-                "rx_bytes": Truth(line.rx, kind="number", room=DEADBAND + 1e6 + line.rate * FAST),
-                "tx_bytes": Truth(line.tx, kind="number", room=DEADBAND + 1e6 + line.rate * FAST),
+                "rx_bytes": Truth(line.rx, kind="counter", room=1e6 + line.rate * CHUNK),
+                "tx_bytes": Truth(line.tx, kind="counter", room=1e6 + line.rate * CHUNK),
                 "rx_throughput": Truth(rate, kind="number", room=max(520_000.0, 0.15 * rate)),
+                "tx_throughput": Truth(rate / 5, kind="number", room=max(520_000.0, 0.15 * rate / 5)),
                 "uptime": Truth(self.at_time(line.up_since or self.clock.monotonic()), kind="moment", room=90),
                 "public_ip": Truth(line.address),
             }
         else:
             counters = {"public_ip": Truth(None), "uptime": Truth(None)}
             still = Truth(0, kind="any") if line.linked else Truth(None)  # after a boot: a true 0
-            counters |= dict.fromkeys(("rx_bytes", "tx_bytes", "rx_throughput"), still)
+            counters |= dict.fromkeys(("rx_bytes", "tx_bytes", "rx_throughput", "tx_throughput"), still)
+            if line.fixed and line.enabled and up:
+                counters["public_ip"] = Truth(line.address, kind="any")
         found = {name + key: value for key, value in counters.items()}
         found[name + "connected"] = Truth(works)
         found[name + "enabled_switch"] = Truth(on(router.is_up(line.id)))
+        found[name + "provider"] = Truth(line.description)
+        found[name + "interface"] = Truth(line.id)
+        others = sorted((o for o in router.lines.values() if o.id != default), key=lambda o: -o.priority)
+        found[name + "role"] = Truth(None, kind="any") if default is None else Truth(
+            "Default connection" if line.id == default else f"Backup connection {others.index(line) + 1}"
+        )
         return found
 
     def client_truth(self, mac: str, up: bool) -> dict[str, Truth]:
@@ -284,6 +344,22 @@ class Life:
             f"{name}_ip": Truth(client.ip),
             f"{name}_policy": Truth("Deny (Blocked)" if chosen == "Blocked" else chosen, lag=SLOW),
             f"{name}_rate_limit": Truth(router.running["shapes"].get(mac, 0), kind="number"),
+        } | (self.session_truth(client, name) if self.plan.get("sensors", "full") == "full" else {})
+
+    def session_truth(self, client: Client, name: str) -> dict[str, Truth]:
+        radio = client.here and client.wireless
+        band = "5 GHz" if "WifiMaster1" in client.ap else "2.4 GHz"
+        since = self.at_time(client.since)
+        # The neighbour table forgets who has been gone for long, and all of them in a boot.
+        known = self.clock.monotonic() - client.since < 6000 and client.since > self.router.power_from
+        gone = Truth(since, kind="moment" if known else "any", room=90)
+        return {
+            f"{name}_session_start": Truth(since if client.here else None, kind="moment", room=90),
+            f"{name}_last_seen": Truth(None) if client.here else gone,
+            f"{name}_rssi": Truth("-61" if radio else None),
+            f"{name}_txrate": Truth("432" if radio else None),
+            f"{name}_wifi_band": Truth(band if radio else None, kind="word" if radio else "any"),
+            f"{name}_wifi_mode": Truth("11AX", kind="word" if radio else "any"),
         }
 
     # -- what is broken now
@@ -291,25 +367,29 @@ class Life:
     def note_troubles(self) -> None:
         now, router = self.clock.monotonic(), self.router
         self.note_shut()
-        everything = (
-            not self.world.loaded or not router.answers or not router.services or router.latency > 5
+        outside = (
+            not router.answers or not router.services or router.latency > 5
             or router.lost_replies or router.locked_down or router.password_changed
             or any(leaf in router.broken for leaf in CRITICAL)
         )
-        self.troubles.setdefault("all", Trouble(now)).note(now, everything)
+        self.outside.note(now, outside or self.world.hass is None)
+        self.troubles.setdefault("all", Trouble(now)).note(now, outside or not self.world.loaded)
         self.no_answer.note(now, not router.answers or router.lost_replies)
         for leaf in {leaf for leaves in SOURCES.values() for leaf in leaves}:
             broken = leaf in router.broken or (
                 leaf == "show/ip/hotspot/host" and "ip/hotspot/host" in router.broken
             )
             self.troubles.setdefault(leaf, Trouble(now)).note(now, broken)
+        self.spans.clear()
 
     def trouble(self, name: str) -> tuple[float, float]:
         """(began, ended) of the last trouble that concerns this entity."""
-        own = [self.troubles["all"], *(self.troubles[leaf] for leaf in sources(name))]
-        ended = max(trouble.ended for trouble in own)
-        began = min(trouble.began for trouble in own if ended - trouble.ended <= RECOVERY)
-        return began, ended
+        leaves = sources(name)
+        if leaves not in self.spans:
+            own = [self.troubles["all"], *(self.troubles[leaf] for leaf in leaves)]
+            ended = max(trouble.ended for trouble in own)
+            self.spans[leaves] = min(trouble.began for trouble in own if ended - trouble.ended <= RECOVERY), ended
+        return self.spans[leaves]
 
     # -- time
 
@@ -339,9 +419,18 @@ class Life:
         self.watch_commands()
         if self.world.loaded:
             self.watch_states()
+        if self.world.hass is not None:
+            self.watch_loaded()
             self.watch_sign_in()
 
     # -- rules
+
+    def watch_loaded(self) -> None:
+        """Without this rule a life in which nothing ever starts would hold every other rule."""
+        quiet = self.clock.monotonic() - max(self.outside.ended, self.started)
+        if quiet > RECOVERY and not self.world.loaded:
+            entry = self.world.entry
+            self.fail("not running although the router answers", str(entry.state), entry.reason)
 
     def recently(self, name: str, back: float) -> list[Truth]:
         """Everything that was true at some moment since ``back``."""
@@ -365,15 +454,17 @@ class Life:
             shown = state.state
             self.count_write(name, when)
             was, self.last[name] = self.last.get(name), shown
+            if name == "firmware_update" and shown != "unavailable" and not state.attributes.get("restored"):
+                self.watch_installed(name, state.attributes.get("installed_version"))
             if state.attributes.get("restored") or shown in SILENT:
                 continue
             before, self.shown[name] = self.shown.get(name), shown
-            if name.endswith("_throughput") and shown == "0.0" and was in SILENT:
+            if name.endswith("_throughput") and shown == "0.0" and was in SILENT and self.fresh_start(name, when):
                 continue  # by design: no rate before the second sample
             if name in ("controller_update", "firmware_update"):
                 self.watch_offer(name, before, shown)
                 continue
-            if name not in self.history:
+            if name not in self.history or name in self.owed:
                 continue
             began, ended = self.trouble(name)
             lag = self.history[name][-1][1].lag
@@ -383,10 +474,16 @@ class Life:
             if not any(truth.fits(shown) for truth in truths) and not self.between(name, truths, shown):
                 self.fail(f"never true: {self.kind_of(name)}", name, shown, self.tell(truths[-1]))
 
+    def fresh_start(self, name: str, when: float) -> bool:
+        """The line, or all the router, was away a moment ago."""
+        return when - self.troubles["all"].ended <= RECOVERY or any(
+            truth.kind == "any" or truth.value is None for truth in self.recently(name, when - RECOVERY)
+        )
+
     @staticmethod
     def between(name: str, truths: list[Truth], shown: str) -> bool:
         """A rate or counter measured across a change lies between the two."""
-        numbers = [truth for truth in truths if truth.kind == "number" and truth.value is not None]
+        numbers = [truth for truth in truths if truth.kind in ("number", "counter") and truth.value is not None]
         if name.endswith("_throughput") and len(truths) > 1:
             numbers.append(Truth(0.0, kind="number"))  # the line was up for a part of the time
         try:
@@ -417,12 +514,36 @@ class Life:
                 return name
         return name.split("_", 1)[0] + " switch" if name.startswith(("wifi_", "vpn_")) else name
 
+    def watch_installed(self, name: str, version: str | None) -> None:
+        """The version that runs, once read, is known."""
+        if version is None and self.version is not None:
+            self.fail("the installed firmware went blank", name)
+        self.version = version or self.version
+
+    version: str | None = None
+
+    offer_known: str | None = None
+
     def watch_offer(self, name: str, before: str | None, shown: str) -> None:
         """A firmware offer, once known, stands until it is installed."""
-        if shown == "off" and before == "on" and self.router.offer is not None:
+        offer = self.router.offer
+        if shown == "on" and before != "on":
+            self.offer_known = offer
+        # The next offer, made while the last one was being installed, is news still to come.
+        elif shown == "off" and before == "on" and offer is not None and offer == self.offer_known:
             self.fail("a known firmware offer was forgotten", name)
+        unasked = self.troubles["components/check-update"]
+        if shown == "off" and before is None and self.router.offer is not None and unasked.began <= self.started and (
+            unasked.solid is not None
+        ):
+            self.fail("called up to date before the first check", name)
         if shown == "on" and not any(truth.fits("on") for truth in self.recently(name, self.clock.monotonic() - DAILY)):
             self.fail("offered a firmware that does not exist", name)
+
+    def hiccup(self, name: str, began: float) -> float:
+        """How long a trouble can last and still have cost one read at most."""
+        rarely = name.startswith(("cmap_", "mesh_")) and self.troubles["all"].ended < began
+        return 170.0 if rarely else HICCUP
 
     def watch_states(self) -> None:
         now = self.clock.monotonic()
@@ -435,7 +556,9 @@ class Life:
             silent = shown in SILENT
             fits = truth.fits(shown)
             calm = now - ended
-            if name.startswith("mesh_") and self.extenders_unread:
+            if truth.kind == "counter" and truth.value is not None and not fits and calm > RECOVERY:
+                since = self.counting_since(past)
+            if name.startswith("mesh_") and self.extenders_unread or name in self.owed:
                 continue
             if calm > truth.lag and calm > RECOVERY and now - since > truth.lag:
                 if truth.kind != "word" and truth.value is not None and not fits and not silent:
@@ -444,7 +567,7 @@ class Life:
                 if not fits:
                     kind = "missing" if state is None else "silent though all is well" if silent else "wrong"
                     self.fail(f"{kind}: {self.kind_of(name)}", name, shown, self.tell(truth))
-            elif silent and now - began < HICCUP and not self.shut_out and self.router.uptime > 600 and name != "default_route" and began - self.started > RECOVERY and (
+            elif silent and now - began < self.hiccup(name, began) and not self.shut_out and self.router.uptime > 600 and name != "default_route" and began - self.started > RECOVERY and (
                 state is not None and self.spoke_before(name, began) and not name.startswith("client_")
                 and not name.endswith(("bytes", "throughput", "clients_v2")) and not truth.fits(None)
             ):
@@ -476,6 +599,16 @@ class Life:
             since = since[:1]
         began = min((moment for moment in since if moment is not None), default=None)
         return 0.0 if began is None else self.clock.monotonic() - began
+
+    @staticmethod
+    def counting_since(past: deque) -> float:
+        """A counter moves all the time; steady is one that has only grown."""
+        since, last = past[-1]
+        for moment, truth in reversed(past):
+            if truth.kind != "counter" or truth.value is None or truth.value > last.value:
+                break
+            since, last = moment, truth
+        return since
 
     def watch_observation(self, entities: dict) -> None:
         """How the router is doing is said even when nothing else can be."""
@@ -549,8 +682,7 @@ class Life:
         if now - steady[0] > FAST and self.told_default != self.router.default:
             self.fail("a failover went unannounced", str(self.told_default), str(self.router.default))
             self.told_default = self.router.default
-        if self.reads_clients:
-            self.watch_missed_moves(now)
+        self.watch_missed_moves(now)
 
     @property
     def move_lag(self) -> float:
@@ -590,16 +722,16 @@ class Life:
         """Whoever has been here, or gone, for a while was announced so."""
         home = self.router.present
         if self.told_home is None or self.told_since < self.troubles["all"].ended:
-            if now - max([since for since, *_ in self.router.moves] or [0.0]) > FAST:
+            if now - max([since for since, *_ in self.router.moves] or [0.0]) > self.move_lag:
                 # The first readable moment of this life: known without a word.
                 self.told_home, self.told_since = set(home), now
                 self.met |= {mac for mac, c in self.router.clients.items() if c.here or c.registered}
             return
         for mac, client in self.router.clients.items():
-            if now - client.since > FAST and (mac in home) != (mac in self.told_home):
+            if now - client.since > self.move_lag and (mac in home) != (mac in self.told_home):
                 self.fail(f"a device {'arrived' if mac in home else 'left'} unannounced", mac)
                 (self.told_home.add if mac in home else self.told_home.discard)(mac)
-            if mac not in self.met and mac in home and now - client.since > FAST:
+            if mac not in self.met and mac in home and now - client.since > self.move_lag:
                 if not self.told_new[mac]:
                     self.fail("a new device went unannounced", mac)
                 self.met.add(mac)
@@ -615,8 +747,17 @@ class Life:
                 self.fail("uninvited command", command)
 
     def watch_held(self, entities: dict) -> None:
-        """A control just used stays where it was put."""
+        """A control just used stays where it was put; a refused one shows what is."""
         now = self.clock.monotonic()
+        for name, (when, room) in list(self.owed.items()):
+            past = self.history.get(name)
+            if past is None or self.trouble(name)[1] >= when - 1 or past[-1][0] > when + 1:
+                del self.owed[name]
+            elif now - when > room:
+                del self.owed[name]
+                shown = entities[name].state if name in entities else None
+                if shown not in SILENT and not past[-1][1].fits(shown):
+                    self.fail(f"kept a setting that was refused: {self.kind_of(name)}", name, shown, past[-1][1].value)
         for name, (value, when) in list(self.held.items()):
             truth = self.history[name][-1][1] if name in self.history else None
             if now - when > 400 or truth is None or not truth.fits(value) or self.trouble(name)[1] >= when - 1:
@@ -639,7 +780,8 @@ class Life:
         self.wrong_from = (self.wrong_from or now) if router.password_changed and router.answers else None
         if self.wrong_from and now - self.wrong_from > RECOVERY + 120 and not asking:
             self.fail("never asked for the new password")
-        lately = [when for when in router.refusals if now - when < 180]
+        # Questions asked side by side with one wrong password are one attempt.
+        lately = {round(when) for when in router.refusals if now - when < 180}
         if len(lately) > 4:
             self.fail("too many refused sign-ins", len(lately))
         if self.expired_at is not None and now - self.expired_at > FAST:
@@ -756,7 +898,8 @@ class Life:
         self.line(index).cable = there
 
     async def do_lease(self, index: int, there: bool) -> None:
-        self.line(index).lease = there
+        if not self.line(index).fixed:
+            self.line(index).lease = there
 
     async def do_provider(self, index: int, works: bool) -> None:
         self.line(index).provider = works
@@ -815,7 +958,9 @@ class Life:
 
     async def do_node_install(self) -> None:
         if self.node() and self.node().offered != self.node().firmware:
-            await self.press(f"mesh_{self.node().cid.replace('-', '_')}_firmware_update_v2")
+            said = await self.press(f"mesh_{self.node().cid.replace('-', '_')}_firmware_update_v2")
+            if said and self.node().updating_until and "unavailable" not in said:
+                self.fail("called an installation failed that did not", said)
 
     # Settings, from Home Assistant and from the router's own page.
 
@@ -913,6 +1058,12 @@ class Life:
         self.note_troubles()
         self.watch_commands(by_person=True)
         self.say("used", entity, value, said)
+        if said is not None or router.ignore_commands:
+            # A refusal is read back at once; what was silently ignored waits for two polls.
+            self.owed[entity] = self.clock.monotonic(), 80.0 if said is not None else FAST
+        if router.ignore_commands:
+            self.wanted.pop(key, None)
+            return said
         if said is None and router.refuse_commands is None:
             if self.setting(key) != wanted:
                 self.fail(f"accepted and not done: {self.kind_of(entity)}", entity, wanted, self.setting(key))
@@ -928,8 +1079,16 @@ class Life:
         return said
 
     async def press(self, entity: str) -> str | None:
-        said = await self.world.call(entity)
-        self.router.tick()
+        call = asyncio.ensure_future(self.world.call(entity))
+        while not call.done():
+            await asyncio.wait([call], timeout=CHUNK)
+            self.router.tick()
+            self.note_troubles()
+            self.remember()
+        said = call.result()
+        pressed = [command for _when, command in self.router.commands[self.seen_commands:]]
+        if len(pressed) > len(set(pressed)):
+            self.fail("one press, the same command twice", entity, *pressed)
         self.watch_commands(by_person=True)
         self.say("used", entity, said)
         return said
@@ -937,7 +1096,7 @@ class Life:
     # Firmware.
 
     async def do_offer(self) -> None:
-        self.router.offer = "5.2.9"
+        self.router.offer = "5.3.1" if self.router.title == "5.2.9" else "5.2.9"
 
     async def do_install(self) -> None:
         """The person waits for the end of it, as the dialog does."""
@@ -946,11 +1105,12 @@ class Life:
             return
         version = router.offer
         said = await self.press("firmware_update")
+        self.spans.clear()
         self.troubles["all"].note(self.clock.monotonic(), True)  # it was rebooting meanwhile
         if said is None and router.title != version:
             self.fail("called an installation finished before it was", version, router.title)
-        elif said and router.title == version and "unavailable" not in said:
-            self.fail("called a finished installation failed", said)
+        elif said and (router.title == version or router.installs_until) and "unavailable" not in said:
+            self.fail("called an installation failed that did not", said)
 
     # Trouble.
 
@@ -994,6 +1154,10 @@ class Life:
     async def do_lose_replies(self, lost: bool) -> None:
         self.router.lost_replies = lost
 
+    async def do_lose_command(self, lost: bool) -> None:
+        """A command arrives and is carried out; its reply never comes."""
+        self.router.lose_command_reply = lost
+
     async def do_expire(self) -> None:
         """The router forgets its sessions, as after an idle hour."""
         self.router.sessions.clear()
@@ -1001,6 +1165,15 @@ class Life:
 
     async def do_refuse(self, what: str | None) -> None:
         self.router.refuse_commands = what
+
+    async def do_ignore(self, what: str | None) -> None:
+        self.router.ignore_commands = what
+
+    async def do_uneven(self, uneven: bool) -> None:
+        self.router.uneven = uneven
+
+    async def do_web_install(self) -> None:
+        self.router.update_itself()
 
     async def do_batch(self, works: bool) -> None:
         self.router.model.batch = works
@@ -1057,13 +1230,16 @@ class Life:
         # Nothing tells it from firmware that has no table of extenders.
         self.extenders_unread = self.router.broken.get("show/mws/member") in ("404", "empty")
         self.troubles["all"].note(now, True)
+        self.spans.clear()
         self.troubles["all"].began = min(self.troubles["all"].began, now)
         self.told_default, self.told_home, self.told_since = "nothing", None, float("-inf")
         self.told_new.clear()
         self.met = set()
         self.shown.clear()
+        self.version = None
         self.last.clear()
         self.held.clear()
+        self.owed.clear()
         self.expired_at = None
         self.seen_events = len(self.world.events)
 
@@ -1106,7 +1282,7 @@ def run_life(plan: dict[str, Any]) -> dict[str, Any]:
 
     def routers(clock: Clock) -> list[Router]:
         first = make_router(plan["family"], clock, plan.get("seed", 0))
-        assert first.host == HOST
+        assert first.host in (HOST, NAMED_HOST)
         return [first, second_router(clock)] if plan.get("second") else [first]
 
     held: list[Life] = []

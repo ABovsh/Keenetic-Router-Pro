@@ -21,6 +21,8 @@ LOGIN = "homeassistant"
 SECRET = "sim-router"
 TOKEN = "sim-access"
 HOST = "192.0.2.1"
+# By name, as over KeenDNS: only then does a cookie jar keep cookies.
+NAMED_HOST = "router.example"
 SECOND_HOST = "192.0.2.65"
 # After a boot the web server answers before the services behind it do.
 POWER_ON = 45.0
@@ -63,6 +65,8 @@ class Line:
     priority: int
     address: str
     checked: bool = True
+    # A fixed address stays on the interface when the cable is out.
+    fixed: bool = False
     name: str | None = None
     enabled: bool = True
     cable: bool = True
@@ -178,10 +182,14 @@ class Router:
         self.power_from = -100_000.0
         self.powered = self.net = True
         self.latency, self.lost_replies = 0.05, False
+        # Whether replies overtake each other.
+        self.uneven = False
         self.broken: dict[str, str] = {}
         self.broken_from: dict[str, float] = {}
         self.locked_down = False
         self.refuse_commands: str | None = None
+        # Commands it says yes to and does not carry out.
+        self.ignore_commands: str | None = None
         self.lose_command_reply = False
         self.sessions: dict[str, tuple[str, bool]] = {}
         self.password_changed = False
@@ -338,7 +346,8 @@ class Router:
         for mac, client in self.clients.items():
             if client.home and client.joined:
                 self.moves.append((self.ticked, mac, False))
-            client.joined, client.since = False, self.ticked
+                client.since = self.ticked
+            client.joined = False
             client.rx = client.tx = 0.0
 
     def move(self, mac: str, home: bool) -> None:
@@ -358,10 +367,10 @@ class Router:
     ) -> tuple[int, Any, list[tuple[str, str]]]:
         """(status, body, headers) of one request, or an exception for a broken one."""
         self.requests.append((self.now(), method, path))
-        if path == "/auth":
-            return self._auth(method, headers, body)
         if self.locked_down:
             return 403, "Forbidden", [("X-Detail", "0x1237, rci-local only")]
+        if path == "/auth":
+            return self._auth(method, headers, body)
         if not self._signed_in(headers):
             if "Authorization" in headers and not self.model.challenge or "X-NDMA-TKN" in headers:
                 self.refusals.append(self.now())
@@ -494,7 +503,7 @@ class Router:
             return {}
         if self.broken.get("show/interface/stat") in ("503", "404"):
             return None
-        if self.broken.get(f"stat:{name}"):
+        if self.broken.get("one stat") and name == next(iter(self.lines)):
             return None
         if (line := self.lines.get(name)) is not None:
             rx, tx, rate = line.rx, line.tx, line.rate if name == self.default else 0
@@ -569,7 +578,7 @@ class Router:
             }
         rows["Bridge0"] = {
             "id": "Bridge0", "index": 0, "interface-name": "Home", "type": "Bridge", "link": "up",
-            "connected": "yes", "state": "up", "address": self.host, "mask": "255.255.255.192",
+            "connected": "yes", "state": "up", "address": "192.0.2.1", "mask": "255.255.255.192",
             "uptime": int(self.uptime), "global": False, "security-level": "private",
             "summary": self._layers(on=True, link=True, ipv4=True),
         }
@@ -616,6 +625,8 @@ class Router:
         if addressed:
             row |= {"address": line.address, "mask": "255.255.255.0",
                     "uptime": int(self.now() - (line.up_since or self.now()))}
+        elif line.fixed and line.enabled:
+            row |= {"address": line.address, "mask": "255.255.255.0"}
         elif linked:
             row |= {"address": "0.0.0.0", "mask": "0.0.0.0"}
         return row
@@ -650,8 +661,8 @@ class Router:
                 row["link"] = "up" if client.here else "down"
             elif not client.here and client.registered:
                 # Without the link field a device that left stays "active" a while;
-                # only the neighbour table tells that it is gone.
-                row["active"] = self.now() - client.since < 1800
+                # only the neighbour table tells that it is gone. A boot forgets it.
+                row["active"] = self.now() - client.since < 1800 and client.since > self.power_from
                 row["ip"] = client.ip if row["active"] else "0.0.0.0"
             if client.here:
                 row |= {"first-seen": int(self.now() - client.since), "last-seen": 3}
@@ -676,7 +687,7 @@ class Router:
                 rows.append(row)
                 if client.old_address:
                     away.append({**row, "address": "192.0.2.250", "expired": True, "last-seen": 4000})
-            elif self.now() - client.since < 7200:
+            elif self.now() - client.since < 7200 and client.since > self.power_from:
                 rows.append(row)
         return {str(index): {"id": index, **row} for index, row in enumerate(rows + away, 1)}
 
@@ -789,7 +800,8 @@ class Router:
                 "message": f"failed to execute: {command.splitlines()[0]}.",
             }]}, []
         self.commands.append((self.now(), command))
-        self._execute(command)
+        if not (self.ignore_commands and re.search(self.ignore_commands, command)):
+            self._execute(command)
         return 200, {"prompt": "(config)", "status": [{
             "status": "message", "code": "72155137", "ident": "Command::Base", "message": "done.",
         }]}, []
@@ -827,6 +839,11 @@ class Router:
         else:
             raise AssertionError(f"the router knows no such command: {command!r}")
 
+    def update_itself(self) -> None:
+        """Somebody pressed the button on the router's own page."""
+        if self.offer is not None:
+            self.installs_until = self.now() + 120
+
     def _install(self):
         self.commands.append((self.now(), "firmware install"))
         if self.offer is not None:
@@ -852,10 +869,10 @@ def _office(clock, seed: int) -> Router:
 
 def _home(clock, seed: int) -> Router:
     """Fibre by PPPoE with a check, and an unchecked spare on its own port."""
-    router = Router(clock, Model("5.01.C.9.0-0", "5.1.9", "KN-1812", True), seed=seed)
+    router = Router(clock, Model("5.01.C.9.0-0", "5.1.9", "KN-1812", True), seed=seed, host=NAMED_HOST)
     for line in (
         Line("PPPoE0", "PPPoE", "Fibre", 700, "198.51.100.10", name="ISP"),
-        Line("GigabitEthernet2", "GigabitEthernet", "Spare", 500, "203.0.113.20", checked=False),
+        Line("GigabitEthernet2", "GigabitEthernet", "Spare", 500, "203.0.113.20", checked=False, fixed=True),
     ):
         router.lines[line.id] = line
     router.nodes["cid-one"] = Node("cid-one", "02:00:00:00:00:a1", "Hall extender", "192.0.2.3")

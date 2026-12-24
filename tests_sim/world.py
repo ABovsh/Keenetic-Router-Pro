@@ -206,6 +206,9 @@ class World:
         }
         if self.access == "token" and router.model.tokens and self._knows_tokens():
             data |= {"access_token": TOKEN, "ssl": True, "port": 443}
+            # As the setup form stores it: a token takes the place of the password.
+            for name in ("username", "password", "use_challenge_auth"):
+                del data[name]
         return data
 
     @staticmethod
@@ -332,8 +335,12 @@ class World:
         if not router.powered or not router.answers:
             raise aiohttp.ClientConnectionError("Connect call failed")
         status, body, extra = router.answer(method, url.path, headers, options.get("params"), options.get("json"))
-        if router.lost_replies or router.lose_command_reply and url.path.endswith("/parse"):
+        if router.lost_replies or router.lose_command_reply and method == "POST" and (
+            router.commands and router.commands[-1][0] >= self.clock.monotonic() - 1
+        ):
             await asyncio.sleep(3600)
+        if router.uneven:
+            await asyncio.sleep(router.random.choice((0.0, 0.1, 0.4, 1.5)))
         reply = Reply(status, body, extra)
         session.cookie_jar.update_cookies(reply.cookies, url)
         return reply
@@ -363,8 +370,12 @@ class World:
         """Every entity by its short name; those of the second router start with ``second:``."""
         if self.hass is None:
             return {}
-        named = ((self.name_of(state.entity_id), state) for state in self.hass.states.async_all())
-        return {name: state for name, state in named if name}
+        known = self.names.get
+        named = {
+            known(state.entity_id) or self.name_of(state.entity_id): state for state in self.hass.states.async_all()
+        }
+        named.pop(None, None)
+        return named
 
     def value(self, name: str) -> str | None:
         state = self.entities().get(name)

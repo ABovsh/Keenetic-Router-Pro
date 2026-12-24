@@ -46,8 +46,8 @@ def integration_at(revision: str | None) -> Path:
 class Fleet:
     """Simulator processes for one version of the integration, kept warm."""
 
-    def __init__(self, revision: str | None = None, jobs: int | None = None) -> None:
-        self._integration = integration_at(revision)
+    def __init__(self, revision: str | None = None, jobs: int | None = None, folder: Path | None = None) -> None:
+        self._integration = folder or integration_at(revision)
         self._jobs = jobs or os.cpu_count() or 1
         self._idle: list[subprocess.Popen] = []
 

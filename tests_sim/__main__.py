@@ -14,6 +14,7 @@ from .router import FAMILIES
 from .compare import compare, describe, last_release
 from .fleet import Fleet, run_lives
 from .plans import grid, random_life, remixed_life
+from .plant import plant
 from .score import score, verify
 from .shrink import kinds, shrink
 
@@ -29,13 +30,20 @@ def fresh_plans(args: argparse.Namespace) -> list[dict[str, Any]]:
     ]
 
 
+def gate_plans(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """The lives of a push: the grid, which is cheap, and the random ones."""
+    lives = fresh_plans(args)
+    args.grid = True
+    return [*fresh_plans(args), *lives]
+
+
 def command_gate(args: argparse.Namespace) -> int:
     """What every push must pass: fixed lives, past bugs, no undeclared difference."""
-    plans = fresh_plans(args)
+    plans = gate_plans(args)
     results = run_lives(plans, jobs=args.jobs)
     broken = report(plans, results, args)
     release = args.revision or last_release()
-    found = compare(plans, release, results)
+    found = compare(plans, release, results, jobs=args.jobs)
     print(f"\n{len(found)} undeclared differences from {release}")
     if found:
         print(explain(found))
@@ -85,7 +93,7 @@ def report(plans: list[dict[str, Any]], results: list[dict[str, Any]], args: arg
 def command_compare(args: argparse.Namespace) -> int:
     """The same lives on the last release and on this code."""
     release = args.revision or last_release()
-    found = compare(fresh_plans(args), release)
+    found = compare(fresh_plans(args), release, jobs=args.jobs)
     if not found:
         print(f"no undeclared difference from {release}")
         return 0
@@ -109,8 +117,13 @@ def command_verify(args: argparse.Namespace) -> int:
     return verify(args.jobs)
 
 
+def command_plant(args: argparse.Namespace) -> int:
+    """Past defects put back into this code: each must break a life."""
+    return plant(gate_plans(args), only=set(args.only or ()), blind=args.blind, jobs=args.jobs)
+
+
 COMMANDS = {
-    "gate": command_gate,
+    "gate": command_gate, "plant": command_plant,
     "run": command_run, "verify": command_verify, "compare": command_compare, "score": command_score,
 }
 
@@ -131,7 +144,10 @@ def main() -> int:
         command.add_argument("--remix", action="store_true", help="past bugs, varied and combined")
         command.add_argument("--grid", action="store_true", help="every read, broken in every way")
         command.add_argument("--output")
+        command.add_argument("--only", action="append", help="plant this defect alone")
+        command.add_argument("--blind", action="store_true", help="plant without the help of stored lives")
     args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
     args.family = args.family or sorted(FAMILIES)
     return args.function(args)
 

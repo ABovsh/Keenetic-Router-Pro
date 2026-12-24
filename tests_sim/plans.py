@@ -20,7 +20,7 @@ Step = list[Any]
 PHONE, TABLET = "02:00:00:00:00:01", "02:00:00:00:00:04"
 LEAVES = (
     "show/ip/hotspot/host", "show/ip/neighbour", "show/ping-check", "show/ipsec", "crypto/map",
-    "show/mws/member", "ip/policy", "ip/hotspot/host", "components/check-update", "show/interface/stat",
+    "show/mws/member", "ip/policy", "ip/hotspot/host", "components/check-update", "show/interface/stat", "one stat",
     "show/interface", "show/system", "show/version",
 )
 HOW = ("503", "inline", "404", "empty", "garbage")
@@ -43,6 +43,7 @@ def troubles(rng: random.Random) -> dict[str, tuple[list[Step], list[Step]]]:
         "reload": ([["reload"]], []),
         "slow": ([["slow", 12]], [["wait", 200], ["slow", 0.05]]),
         "replies lost": ([["lose_replies", True]], [["wait", short], ["lose_replies", False]]),
+        "command replies lost": ([["lose_command", True]], [["wait", short], ["lose_command", False]]),
         "session expires": ([["expire"]], []),
         "refusals": ([["refuse", "policy|traffic-shape|interface|crypto"]], [["refuse", None]]),
         "nothing is saved": ([["refuse", "save"]], [["refuse", None]]),
@@ -51,11 +52,14 @@ def troubles(rng: random.Random) -> dict[str, tuple[list[Step], list[Step]]]:
         "start before the router": ([["power", False], ["stop"], ["wait", 60], ["start"]],
                                     [["wait", 200], ["power", True]]),
         "second reloads": ([["reload_second"]], []),
+        "commands ignored": ([["ignore", "policy|traffic-shape|interface|crypto"]], [["ignore", None]]),
+        "replies overtake": ([["uneven", True]], [["wait", short], ["uneven", False]]),
+        "one request each": ([["batch", False]], [["wait", long], ["batch", True]]),
         "batch breaks": ([["break", "batch", "503"]], [["wait", short], ["mend"]]),
     }
     for leaf in LEAVES:
         for how in HOW:
-            if (leaf, how) in BELIEVED:
+            if (leaf, how) in BELIEVED or leaf == "one stat" and how != "404":
                 continue
             seconds = rng.choice((50, 50, 130, 500, 1200))
             found[f"{leaf} {how}"] = ([["break", leaf, how]], [["wait", seconds], ["mend"]])
@@ -96,6 +100,7 @@ def events(rng: random.Random) -> dict[str, list[Step]]:
         "node firmware": [["node_offer"], ["wait", 400], ["node_install"]],
         "offer": [["offer"], ["wait", 87000]],
         "install": [["offer"], ["wait", 87000], ["install"]],
+        "install by itself": [["offer"], ["wait", 87000], ["web_install"], ["wait", away], ["offer"], ["wait", 87000]],
         "traffic": [["rate", 0, 900_000], ["wait", away], ["rate", 0, 60_000]],
         "lockdown": [["lockdown", True], ["wait", away], ["lockdown", False]],
         "password": [["password", False], ["wait", 700], ["password", True]],
@@ -118,9 +123,10 @@ def grid(family: str) -> list[dict[str, Any]]:
             "family": family, "tracked": [PHONE, TABLET],
             "steps": [["wait", 700], *align, ["break", leaf, how], ["wait", seconds], ["mend"], ["wait", 900]],
         }
-        for leaf in LEAVES for how in HOW if (leaf, how) not in BELIEVED
-        for seconds, align in ((50, [["before_poll"]]), (140, []), (1500, []))
-        if seconds < 200 or (leaf, how) not in BRIEF
+        for leaf in LEAVES for how in HOW
+        if (leaf, how) not in BELIEVED and (leaf != "one stat" or how == "404")
+        for seconds, align in ((50, [["before_poll"]]), (200, []), (1500, []))
+        if seconds < 1000 or (leaf, how) not in BRIEF
     ]
 
 
@@ -152,7 +158,8 @@ def wander(rng: random.Random) -> list[Step]:
     for _ in range(rng.randrange(6, 14)):
         if rng.random() < 0.55:
             chosen = events(rng)
-            name = rng.choice([name for name in chosen if name not in ("offer", "install")])
+            # A firmware check comes once a day; the scenes and the past bugs wait for it.
+            name = rng.choice([name for name, steps in chosen.items() if ["wait", 87000] not in steps])
             steps += [*rng.choice(ALIGN), *chosen[name]]
         else:
             before, after = rng.choice(list(troubles(rng).values()))

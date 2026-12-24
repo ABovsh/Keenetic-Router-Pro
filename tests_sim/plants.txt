@@ -1,0 +1,302 @@
+Past defects as edits of the present code. The name of one is the bug in
+known_bugs.json that it brings back; `python -m tests_sim plant` puts each back
+and checks that a life notices. A fix that moved needs its plant to move too.
+A bug that two fences now stop has no plant: taking one away breaks nothing.
+A "life" line gives one a life of its own; the others use that of the bug.
+
+life a-failover-counts-twice {"family": "home", "tracked": ["02:00:00:00:00:01", "02:00:00:00:00:04"], "steps": [["wait", 700], ["before_poll"], ["provider", 0, false], ["wait", 70], ["break", "show/system", "empty"], ["wait", 90], ["mend"], ["wait", 900]]}
+life polling-stays-slow-after-an-outage {"family": "home", "tracked": ["02:00:00:00:00:01", "02:00:00:00:00:04"], "steps": [["wait", 700], ["net", false], ["wait", 1300], ["net", true], ["wait", 700], ["provider", 0, false], ["wait", 1500]]}
+life failing-check-reads-as-passing {"family": "home", "tracked": ["02:00:00:00:00:01", "02:00:00:00:00:04"], "steps": [["wait", 700], ["provider", 0, false], ["wait", 900]]}
+life failed-ping-check-restores-internet {"family": "home", "tracked": ["02:00:00:00:00:01", "02:00:00:00:00:04"], "steps": [["wait", 700], ["break", "show/ping-check", "503"], ["wait", 200], ["provider", 0, false], ["wait", 1500], ["mend"], ["wait", 900]]}
+life missed-device-table-drops-extenders {"family": "home", "tracked": ["02:00:00:00:00:01", "02:00:00:00:00:04"], "steps": [["wait", 700], ["before_poll"], ["break", "show/mws/member", "503"], ["wait", 150], ["mend"], ["wait", 900]]}
+
+== malformed-interfaces-end-polling coordinator.py
+<<<
+        if reads.interfaces and not isinstance(reads.interfaces, (dict, BaseException)):
+---
+        if False:
+>>>
+== device-table-not-found-sends-all-away api/domains/clients.py
+<<<
+                if subpath in self._paths_seen or not _is_endpoint_missing(err):
+---
+                if not _is_endpoint_missing(err):
+>>>
+== basic-sign-in-never-asks api/auth.py
+<<<
+                    raise rejection from None
+---
+                    pass
+>>>
+== gone-router-called-delayed coordinator_parts/observation.py
+<<<
+            if failure_streak >= CRITICAL_FETCH_GRACE_TICKS:
+---
+            if False:
+>>>
+== old-values-of-a-silent-router api/transport.py
+<<<
+                self._tick_losses += 1
+---
+                self._tick_losses += 0
+>>>
+== line-without-address-is-unknown coordinator_parts/enrichment.py
+<<<
+        elif interfaces_fresh and not ping_check_failed and passing is None and not usable_ip(wan.get("ip")):
+---
+        elif False:
+>>>
+== extender-doubled-at-boot api/domains/mesh.py
+<<<
+        if self._mws_members_seen or self._booting:
+---
+        if self._mws_members_seen:
+>>>
+== extender-doubled-at-boot api/domains/mesh.py
+<<<
+            if _is_endpoint_missing(err) and not self._mws_members_seen and not self._booting:
+---
+            if _is_endpoint_missing(err) and not self._mws_members_seen:
+>>>
+== neighbour-garbage api/domains/clients.py
+<<<
+            if not neighbours and not isinstance(data, (dict, list)):
+---
+            if False:
+>>>
+== firmware-version-goes-blank coordinator.py
+<<<
+        version = ok("current_version", reads.version, known_version) or known_version
+---
+        version = ok("current_version", reads.version, {})
+>>>
+== last-seen-first-departure sensor/client.py
+<<<
+        if is_client_online(self._client):
+            self._seen_at = None
+        super()._handle_coordinator_update()
+---
+        super()._handle_coordinator_update()
+>>>
+== everyone-arrives-at-start coordinator_parts/snapshot.py
+<<<
+        connected_macs = set() if first_table else online_macs - previous_online
+---
+        connected_macs = set() if first_tick else online_macs - previous_online
+>>>
+== blocked-shown-default select.py
+<<<
+        if not host_info and not self.coordinator.data.get("host_policies_known", True):
+---
+        if False:
+>>>
+== policy-names-missed-at-start select.py
+<<<
+            return self._id_to_display.get(policy_id)
+---
+            return self._id_to_display.get(policy_id, DEFAULT_POLICY_OPTION)
+>>>
+== blocked-device-let-in api/domains/clients.py
+<<<
+                if blocked:
+---
+                if False:
+>>>
+== blocked-device-let-in-unread-settings select.py
+<<<
+                or (self._client or {}).get("access") == "deny"
+---
+                or False
+>>>
+== blocked-device-let-in-unread-settings select.py
+<<<
+            return DENY_POLICY_OPTION if (self._client or {}).get("access") == "deny" else None
+---
+            return None
+>>>
+== one-empty-device-table api/domains/clients.py
+<<<
+            if self._empty_host_tables <= _EMPTY_HOST_TABLES:
+---
+            if False:
+>>>
+== one-ping-check-404 api/transport.py
+<<<
+        return path not in self._paths_seen or misses > _PATH_MISSES
+---
+        return True
+>>>
+== neighbours-missed-false-home coordinator.py
+<<<
+            previous.get("_ip_neighbours", []) if neighbours_fresh else [],
+---
+            [],
+>>>
+== refused-ipsec-drops-tunnel coordinator.py
+<<<
+                        previous.get("crypto_maps", {}),
+                        silent=True,
+---
+                        {},
+                        silent=True,
+>>>
+== refused-check-drops-offer coordinator_parts/snapshot.py
+<<<
+        system["fw-update-available"] = prev_system.get("fw-update-available")
+---
+        system["fw-update-available"] = False
+>>>
+== refused-interfaces-fail-over api/transport.py
+<<<
+        if (message := _inline_error(data)) is not None:
+---
+        if (message := None) is not None:
+>>>
+== failed-ping-check-restores-internet coordinator.py
+<<<
+        ping_check_failed = isinstance(reads.ping_check_status, BaseException)
+---
+        ping_check_failed = False
+>>>
+== unplugged-unchecked-line coordinator_parts/enrichment.py
+<<<
+        if interfaces_fresh and not wan_link_is_up(wan):
+---
+        if False:
+>>>
+== missed-sample-is-zero coordinator_parts/enrichment.py
+<<<
+        return None if prev.get("_sample_ts") else 0.0
+---
+        return 0.0
+>>>
+== missed-sample-is-zero coordinator_parts/enrichment.py
+<<<
+        wan[f"_{key}_base"] = base
+        return None
+---
+        return 0.0
+>>>
+== extenders-not-found api/domains/mesh.py
+<<<
+            if _is_endpoint_missing(err) and not self._mws_members_seen and not self._booting:
+---
+            if _is_endpoint_missing(err):
+>>>
+== extenders-not-found api/domains/mesh.py
+<<<
+        if self._mws_members_seen or self._booting:
+---
+        if False:
+>>>
+== install-ends-too-early update.py
+<<<
+            if installed and installed != before:
+---
+            if installed:
+>>>
+== session-renewed-twice api/auth.py
+<<<
+                if rejected.renewal is None:
+                    rejected.renewal = self._start_auth_task()
+                task = rejected.renewal
+---
+                task = asyncio.create_task(self._authenticate_and_advance())
+>>>
+== limit-not-followed number.py
+<<<
+                self._pending_polls -= 1
+---
+                pass
+>>>
+== limit-ignores-router number.py
+<<<
+            return int(shape.get("tx"))
+---
+            return None
+>>>
+== install-false-error api/domains/system.py
+<<<
+            _LOGGER.debug("Firmware dispatch reply lost at %s: %s", endpoint, type(err).__name__)
+---
+            raise HomeAssistantError("Router did not accept the firmware update command") from err
+>>>
+== lockdown-asks-password api/transport.py
+<<<
+            raise KeeneticRciBlockedError("The router closed this RCI address", status=403)
+---
+            raise KeeneticAuthError("Authentication rejected", status=403)
+>>>
+== one-dropped-request coordinator_parts/fetching.py
+<<<
+    if have_previous_data and new_streak <= grace_ticks:
+---
+    if False:
+>>>
+== missed-settings-show-default coordinator.py
+<<<
+            ok("host_policies", reads.host_policies, previous.get("host_policies", {}))
+---
+            ok("host_policies", reads.host_policies, {})
+>>>
+== missed-device-table-drops-extenders coordinator.py
+<<<
+        mesh_nodes = ok("mesh_nodes", mesh_nodes, previous.get("mesh_nodes", []))
+---
+        mesh_nodes = ok("mesh_nodes", mesh_nodes, [])
+>>>
+== stale-telemetry coordinator.py
+<<<
+        return self.data is not None and streak <= OPTIONAL_FETCH_GRACE_ATTEMPTS
+---
+        return True
+>>>
+== devices-stay-in-an-outage device_tracker.py
+<<<
+            getattr(self.coordinator, "last_update_success", True)
+            and not (self.coordinator.data or {}).get("clients_stale")
+---
+            True
+>>>
+== reboot-loses-a-switch api/transport.py
+<<<
+        try:
+            await self._rci_parse("system configuration save")
+---
+        try:
+            return
+>>>
+== policy-old-after-refusal select.py
+<<<
+            self.coordinator.request_host_policies_refresh()
+---
+            pass
+>>>
+== device-table-error-moves-people coordinator_parts/snapshot.py
+<<<
+        online_macs = set(previous_online)
+---
+        online_macs = set()
+>>>
+== failing-check-reads-as-passing coordinator_parts/enrichment.py
+<<<
+            wan["internet_access"] = passing
+---
+            wan["internet_access"] = True
+>>>
+== polling-stays-slow-after-an-outage coordinator.py
+<<<
+                self.update_interval = timedelta(seconds=FAST_SCAN_INTERVAL)
+---
+                self.update_interval = timedelta(seconds=1800)
+>>>
+== a-failover-counts-twice sensor/network.py
+<<<
+        if self.coordinator.last_update_success and (
+            self.coordinator.data or {}
+        ).get("wan_failover"):
+---
+        if (
+            self.coordinator.data or {}
+        ).get("wan_failover"):
+>>>

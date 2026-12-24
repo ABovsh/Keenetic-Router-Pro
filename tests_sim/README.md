@@ -40,6 +40,7 @@ one poll, for two and for half an hour.
 
 They are in `life.py` and rest on `truth()`, what each entity ought to show:
 
+- the integration runs whenever the router answers;
 - what is shown was true a moment ago, or says that it does not know;
 - what has been true for a while, with nothing broken, is shown;
 - a failover, an arrival, a departure and a new device are announced once, and
@@ -73,9 +74,10 @@ and `mid_poll` aim there; a longer run of random waits does not.
 `known_bugs.json` lists bugs that users met, from the changelog. One with a `life`
 is noticed by the rules, and `verify` replays it on the release that had it and
 on the one that cured it. One without is a known gap. `score` counts how many the
-random lives and the grid find with no hint. `plants.txt` holds defects put back
-into the present code; `plant` checks that each is noticed. Raise these numbers,
-not coverage.
+random lives find with no hint. `plants.txt` holds past defects as edits of the
+present code; `plant` puts them back one by one and checks that a life breaks.
+Without it nobody knows whether a green gate would have turned red. Raise these
+numbers, not coverage.
 
 ## When a user reports a bug
 
@@ -85,6 +87,7 @@ not coverage.
    router in `router.py`, or a rule in `life.py`. Add that, never a test of this
    one bug, until the old release fails.
 3. Fix the integration and add the bug with its life to `known_bugs.json`.
+4. Undo the fix in `plants.txt`, so that `plant` proves the gate would stop it.
 
 ## When the gate reports a difference
 

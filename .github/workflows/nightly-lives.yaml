@@ -1,0 +1,70 @@
+name: Nightly Lives
+
+# New random lives of a home network every night (tests_sim/README.md). CI runs
+# the same fixed lives on every push; this run looks for what nobody thought of.
+# A failure is shortened to its few steps and printed ready for `run --plan`.
+on:
+  workflow_dispatch:
+    inputs:
+      lives:
+        description: "Lives per router family"
+        default: "400"
+  schedule:
+    - cron: "50 1 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-lives-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lives:
+    name: New lives
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Pick the branch the work lives on
+        # The schedule only fires on the default branch; rc exists between releases.
+        run: |
+          if git ls-remote --exit-code --heads origin rc > /dev/null; then
+            git fetch origin rc
+            git checkout --detach FETCH_HEAD
+          else
+            echo "No rc branch; running the default branch."
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements_sim.txt
+
+      - name: Install the simulator
+        run: python -m pip install -r requirements_sim.txt
+
+      - name: Live new lives
+        env:
+          LIVES: ${{ inputs.lives || '400' }}
+        run: |
+          start=$(( $(date +%s) / 86400 * 1000 ))
+          echo "seeds from $start"
+          python -m tests_sim run --lives "$LIVES" --start "$start" --shrink
+
+      - name: Live past bugs again, varied and combined
+        if: always()
+        run: |
+          start=$(( $(date +%s) / 86400 * 1000 ))
+          python -m tests_sim run --remix --lives 200 --start "$start" --shrink
+
+      - name: Put past defects back and see them noticed
+        if: always()
+        run: python -m tests_sim plant --lives 60

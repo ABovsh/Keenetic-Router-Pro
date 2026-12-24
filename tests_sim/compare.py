@@ -1,7 +1,8 @@
 """What changed since the last release, over the same lives.
 
 Every difference between the released integration and the working tree must be
-either wanted and written down in ``intended.json``, or fixed.
+either wanted and written down in ``intended.json``, or fixed. Lives that break a
+rule on the release itself are left out: there the difference is the cure.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ def first_difference(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str
 
 
 def compare(
-    plans: list[dict[str, Any]], release: str, results: list[dict[str, Any]] | None = None
+    plans: list[dict[str, Any]], release: str, results: list[dict[str, Any]] | None = None, *, jobs: int | None = None
 ) -> dict[str, list[dict[str, Any]]]:
     """Undeclared differences by entity, with the lives that show them.
 
@@ -86,8 +87,12 @@ def compare(
     """
     declared = {name for entry in intended(release) for name in entry["entities"]}
     found: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    pairs = zip(plans, run_lives(plans, release), results or run_lives(plans), strict=True)
+    pairs = zip(
+        plans, run_lives(plans, release, jobs=jobs), results or run_lives(plans, jobs=jobs), strict=True
+    )
     for plan, old, new in pairs:
+        if old["failures"]:
+            continue  # the release was wrong here, so its life is no measure
         old, new = without(old, declared), without(new, declared)
         for name, before, after, minute in first_difference(old, new):
             found[name].append({"plan": plan, "minute": minute, "old": before, "new": after})
