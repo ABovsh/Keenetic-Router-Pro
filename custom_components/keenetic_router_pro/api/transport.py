@@ -182,8 +182,12 @@ class _Transport:
         Once it has answered it exists, and right after a boot it may only be
         late.
         """
-        booting = self._last_seen_uptime is not None and self._last_seen_uptime < CAPABILITY_BOOT_GRACE_S
-        return _is_endpoint_missing(err) and path not in self._paths_seen and not booting
+        return _is_endpoint_missing(err) and path not in self._paths_seen and not self._booting
+
+    @property
+    def _booting(self) -> bool:
+        """Right after a boot a missing answer may only be a late one."""
+        return self._last_seen_uptime is not None and self._last_seen_uptime < CAPABILITY_BOOT_GRACE_S
 
     @property
     def host(self) -> str:

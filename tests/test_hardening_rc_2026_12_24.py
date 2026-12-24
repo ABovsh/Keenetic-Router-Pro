@@ -421,3 +421,34 @@ async def test_one_empty_ping_check_does_not_restore_the_internet() -> None:
     for _ in range(3):
         await _tick(coordinator, session)
         assert not connected.is_on
+
+
+@pytest.mark.parametrize("answer", ["missing", []])
+async def test_an_extender_is_not_doubled_while_the_router_starts(answer) -> None:
+    """Its table comes up after the device list, which knows it only by its MAC."""
+    client = KeeneticClient("192.0.2.1", "user", "pass")
+    client._last_seen_uptime = 90
+    extender = {"mac": "02:00:00:00:00:a1", "system-mode": "extender", "active": True}
+
+    async def read(_path, **_kwargs):
+        if answer == "missing":
+            raise KeeneticApiError('not found: "member"')
+        return answer
+
+    client._rci_get = read
+    with pytest.raises(KeeneticApiError):
+        await client.async_get_mesh_nodes([extender])
+    client._last_seen_uptime = 90_000
+    assert [node["id"] for node in await client.async_get_mesh_nodes([extender])] == [extender["mac"]]
+
+
+async def test_an_unreadable_neighbour_table_is_not_an_empty_one() -> None:
+    """Without a link field only this table tells that a device has left."""
+    client = KeeneticClient("192.0.2.1", "user", "pass")
+
+    async def read(_path, **_kwargs):
+        return "busy"
+
+    client._rci_get = client._rci_parse = read
+    with pytest.raises(KeeneticApiError):
+        await client.async_get_ip_neighbours()

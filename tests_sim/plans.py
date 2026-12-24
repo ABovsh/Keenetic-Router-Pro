@@ -14,7 +14,7 @@ import random
 from pathlib import Path
 from typing import Any
 
-from .router import FAMILIES
+from .router import BRIEF, FAMILIES
 
 Step = list[Any]
 PHONE, TABLET = "02:00:00:00:00:01", "02:00:00:00:00:04"
@@ -26,9 +26,6 @@ LEAVES = (
 HOW = ("503", "inline", "404", "empty", "garbage")
 # Nothing tells saved settings that were not sent from settings nobody made.
 BELIEVED = {("ip/hotspot/host", "empty"), ("ip/policy", "empty")}
-
-# By design believed once they last: nobody is listed, no line is checked.
-BRIEF = {("show/ip/hotspot/host", "empty"), ("show/ping-check", "empty"), ("show/ping-check", "404")}
 
 
 # Every kind of trouble, as the steps around an event: (before it, after it).
@@ -60,7 +57,7 @@ def troubles(rng: random.Random) -> dict[str, tuple[list[Step], list[Step]]]:
         for how in HOW:
             if (leaf, how) in BELIEVED:
                 continue
-            seconds = rng.choice((50, 50, 130, 500, 1200) if (leaf, how) not in BRIEF else (50, 130))
+            seconds = rng.choice((50, 50, 130, 500, 1200))
             found[f"{leaf} {how}"] = ([["break", leaf, how]], [["wait", seconds], ["mend"]])
     return found
 

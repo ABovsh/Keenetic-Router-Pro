@@ -1,0 +1,1804 @@
+{
+"show/interface": {
+"show/interface.AccessPoint.admin-only": [
+"flag"
+],
+"show/interface.AccessPoint.auth-type": [
+"text"
+],
+"show/interface.AccessPoint.connected": [
+"text"
+],
+"show/interface.AccessPoint.description": [
+"text"
+],
+"show/interface.AccessPoint.encryption": [
+"text"
+],
+"show/interface.AccessPoint.global": [
+"flag"
+],
+"show/interface.AccessPoint.group": [
+"text"
+],
+"show/interface.AccessPoint.id": [
+"text"
+],
+"show/interface.AccessPoint.index": [
+"number"
+],
+"show/interface.AccessPoint.interface-name": [
+"text"
+],
+"show/interface.AccessPoint.ipv6.addresses[].address": [
+"text"
+],
+"show/interface.AccessPoint.ipv6.addresses[].prefix-length": [
+"number"
+],
+"show/interface.AccessPoint.ipv6.addresses[].proto": [
+"text"
+],
+"show/interface.AccessPoint.ipv6.addresses[].valid-lifetime": [
+"text"
+],
+"show/interface.AccessPoint.link": [
+"text"
+],
+"show/interface.AccessPoint.mac": [
+"text"
+],
+"show/interface.AccessPoint.mtu": [
+"number"
+],
+"show/interface.AccessPoint.security-level": [
+"text"
+],
+"show/interface.AccessPoint.ssid": [
+"text"
+],
+"show/interface.AccessPoint.state": [
+"text"
+],
+"show/interface.AccessPoint.summary.layer.conf": [
+"text"
+],
+"show/interface.AccessPoint.summary.layer.ctrl": [
+"text"
+],
+"show/interface.AccessPoint.summary.layer.ipv4": [
+"text"
+],
+"show/interface.AccessPoint.summary.layer.ipv6": [
+"text"
+],
+"show/interface.AccessPoint.summary.layer.link": [
+"text"
+],
+"show/interface.AccessPoint.traits[]": [
+"text"
+],
+"show/interface.AccessPoint.tx-queue-length": [
+"number"
+],
+"show/interface.AccessPoint.type": [
+"text"
+],
+"show/interface.AccessPoint.usedby[]": [
+"text"
+],
+"show/interface.Bridge.address": [
+"text"
+],
+"show/interface.Bridge.admin-only": [
+"flag"
+],
+"show/interface.Bridge.auth-type": [
+"text"
+],
+"show/interface.Bridge.bridge.interface[].inherited": [
+"text"
+],
+"show/interface.Bridge.bridge.interface[].interface": [
+"text"
+],
+"show/interface.Bridge.bridge.interface[].link": [
+"flag"
+],
+"show/interface.Bridge.connected": [
+"text"
+],
+"show/interface.Bridge.description": [
+"text"
+],
+"show/interface.Bridge.global": [
+"flag"
+],
+"show/interface.Bridge.id": [
+"text"
+],
+"show/interface.Bridge.index": [
+"number"
+],
+"show/interface.Bridge.interface-name": [
+"text"
+],
+"show/interface.Bridge.ipv6.addresses[].address": [
+"text"
+],
+"show/interface.Bridge.ipv6.addresses[].prefix-length": [
+"number"
+],
+"show/interface.Bridge.ipv6.addresses[].proto": [
+"text"
+],
+"show/interface.Bridge.ipv6.addresses[].valid-lifetime": [
+"text"
+],
+"show/interface.Bridge.link": [
+"text"
+],
+"show/interface.Bridge.mac": [
+"text"
+],
+"show/interface.Bridge.mask": [
+"text"
+],
+"show/interface.Bridge.mtu": [
+"number"
+],
+"show/interface.Bridge.security-level": [
+"text"
+],
+"show/interface.Bridge.state": [
+"text"
+],
+"show/interface.Bridge.summary.layer.conf": [
+"text"
+],
+"show/interface.Bridge.summary.layer.ctrl": [
+"text"
+],
+"show/interface.Bridge.summary.layer.ipv4": [
+"text"
+],
+"show/interface.Bridge.summary.layer.ipv6": [
+"text"
+],
+"show/interface.Bridge.summary.layer.link": [
+"text"
+],
+"show/interface.Bridge.traits[]": [
+"text"
+],
+"show/interface.Bridge.tx-queue-length": [
+"number"
+],
+"show/interface.Bridge.type": [
+"text"
+],
+"show/interface.Bridge.uptime": [
+"number"
+],
+"show/interface.FastEthernet.connected": [
+"text"
+],
+"show/interface.FastEthernet.description": [
+"text"
+],
+"show/interface.FastEthernet.id": [
+"text"
+],
+"show/interface.FastEthernet.index": [
+"number"
+],
+"show/interface.FastEthernet.interface-name": [
+"text"
+],
+"show/interface.FastEthernet.link": [
+"text"
+],
+"show/interface.FastEthernet.mtu": [
+"number"
+],
+"show/interface.FastEthernet.port.*.auto-negotiation": [
+"text"
+],
+"show/interface.FastEthernet.port.*.cable-diagnostics": [
+"flag"
+],
+"show/interface.FastEthernet.port.*.duplex": [
+"text"
+],
+"show/interface.FastEthernet.port.*.eee": [
+"text"
+],
+"show/interface.FastEthernet.port.*.flow-control": [
+"text"
+],
+"show/interface.FastEthernet.port.*.id": [
+"text"
+],
+"show/interface.FastEthernet.port.*.index": [
+"number"
+],
+"show/interface.FastEthernet.port.*.interface-name": [
+"text"
+],
+"show/interface.FastEthernet.port.*.label": [
+"text"
+],
+"show/interface.FastEthernet.port.*.last-change": [
+"text"
+],
+"show/interface.FastEthernet.port.*.last-overflow": [
+"text"
+],
+"show/interface.FastEthernet.port.*.link": [
+"text"
+],
+"show/interface.FastEthernet.port.*.link-group.supported": [
+"flag"
+],
+"show/interface.FastEthernet.port.*.public": [
+"flag"
+],
+"show/interface.FastEthernet.port.*.role[].for": [
+"text"
+],
+"show/interface.FastEthernet.port.*.role[].role": [
+"text"
+],
+"show/interface.FastEthernet.port.*.speed": [
+"text"
+],
+"show/interface.FastEthernet.port.*.traits[]": [
+"text"
+],
+"show/interface.FastEthernet.port.*.type": [
+"text"
+],
+"show/interface.FastEthernet.state": [
+"text"
+],
+"show/interface.FastEthernet.summary.layer.conf": [
+"text"
+],
+"show/interface.FastEthernet.summary.layer.link": [
+"text"
+],
+"show/interface.FastEthernet.traits[]": [
+"text"
+],
+"show/interface.FastEthernet.tx-queue-length": [
+"number"
+],
+"show/interface.FastEthernet.type": [
+"text"
+],
+"show/interface.GigabitEthernet.address": [
+"text"
+],
+"show/interface.GigabitEthernet.admin-only": [
+"flag"
+],
+"show/interface.GigabitEthernet.auth-type": [
+"text"
+],
+"show/interface.GigabitEthernet.connected": [
+"text"
+],
+"show/interface.GigabitEthernet.defaultgw": [
+"flag"
+],
+"show/interface.GigabitEthernet.description": [
+"text"
+],
+"show/interface.GigabitEthernet.global": [
+"flag"
+],
+"show/interface.GigabitEthernet.id": [
+"text"
+],
+"show/interface.GigabitEthernet.index": [
+"number"
+],
+"show/interface.GigabitEthernet.interface-name": [
+"text"
+],
+"show/interface.GigabitEthernet.ipv6.addresses[].address": [
+"text"
+],
+"show/interface.GigabitEthernet.ipv6.addresses[].prefix-length": [
+"number"
+],
+"show/interface.GigabitEthernet.ipv6.addresses[].proto": [
+"text"
+],
+"show/interface.GigabitEthernet.ipv6.addresses[].valid-lifetime": [
+"text"
+],
+"show/interface.GigabitEthernet.ipv6.defaultgw": [
+"flag"
+],
+"show/interface.GigabitEthernet.link": [
+"text"
+],
+"show/interface.GigabitEthernet.mac": [
+"text"
+],
+"show/interface.GigabitEthernet.mask": [
+"text"
+],
+"show/interface.GigabitEthernet.mtu": [
+"number"
+],
+"show/interface.GigabitEthernet.port.*": [
+"flag",
+"number",
+"text"
+],
+"show/interface.GigabitEthernet.port.*.admin-only": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.auto-negotiation": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.cable-diagnostics": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.duplex": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.eee": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.flow-control": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.id": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.index": [
+"number"
+],
+"show/interface.GigabitEthernet.port.*.interface-name": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.label": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.last-change": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.last-overflow": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.link": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.link-group.enabled": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.link-group.group-id": [
+"number"
+],
+"show/interface.GigabitEthernet.port.*.link-group.master": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.link-group.supported": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.public": [
+"flag"
+],
+"show/interface.GigabitEthernet.port.*.role[]": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.role[].for": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.role[].role": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.speed": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.traits[]": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*.type": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*[]": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*[].for": [
+"text"
+],
+"show/interface.GigabitEthernet.port.*[].role": [
+"text"
+],
+"show/interface.GigabitEthernet.priority": [
+"number"
+],
+"show/interface.GigabitEthernet.security-level": [
+"text"
+],
+"show/interface.GigabitEthernet.state": [
+"text"
+],
+"show/interface.GigabitEthernet.summary.layer.conf": [
+"text"
+],
+"show/interface.GigabitEthernet.summary.layer.ctrl": [
+"text"
+],
+"show/interface.GigabitEthernet.summary.layer.ipv4": [
+"text"
+],
+"show/interface.GigabitEthernet.summary.layer.ipv6": [
+"text"
+],
+"show/interface.GigabitEthernet.summary.layer.link": [
+"text"
+],
+"show/interface.GigabitEthernet.traits[]": [
+"text"
+],
+"show/interface.GigabitEthernet.tx-queue-length": [
+"number"
+],
+"show/interface.GigabitEthernet.type": [
+"text"
+],
+"show/interface.GigabitEthernet.uptime": [
+"number"
+],
+"show/interface.Port.admin-only": [
+"flag"
+],
+"show/interface.Port.auto-negotiation": [
+"text"
+],
+"show/interface.Port.cable-diagnostics": [
+"flag"
+],
+"show/interface.Port.duplex": [
+"text"
+],
+"show/interface.Port.eee": [
+"text"
+],
+"show/interface.Port.flow-control": [
+"text"
+],
+"show/interface.Port.id": [
+"text"
+],
+"show/interface.Port.index": [
+"number"
+],
+"show/interface.Port.interface-name": [
+"text"
+],
+"show/interface.Port.label": [
+"text"
+],
+"show/interface.Port.last-change": [
+"text"
+],
+"show/interface.Port.last-overflow": [
+"text"
+],
+"show/interface.Port.link": [
+"text"
+],
+"show/interface.Port.link-group.enabled": [
+"flag"
+],
+"show/interface.Port.link-group.group-id": [
+"number"
+],
+"show/interface.Port.link-group.master": [
+"flag"
+],
+"show/interface.Port.link-group.supported": [
+"flag"
+],
+"show/interface.Port.public": [
+"flag"
+],
+"show/interface.Port.role[]": [
+"text"
+],
+"show/interface.Port.role[].for": [
+"text"
+],
+"show/interface.Port.role[].role": [
+"text"
+],
+"show/interface.Port.speed": [
+"text"
+],
+"show/interface.Port.summary.layer.conf": [
+"text"
+],
+"show/interface.Port.summary.layer.link": [
+"text"
+],
+"show/interface.Port.traits[]": [
+"text"
+],
+"show/interface.Port.type": [
+"text"
+],
+"show/interface.Vlan.address": [
+"text"
+],
+"show/interface.Vlan.admin-only": [
+"flag"
+],
+"show/interface.Vlan.auth-type": [
+"text"
+],
+"show/interface.Vlan.connected": [
+"text"
+],
+"show/interface.Vlan.defaultgw": [
+"flag"
+],
+"show/interface.Vlan.description": [
+"text"
+],
+"show/interface.Vlan.global": [
+"flag"
+],
+"show/interface.Vlan.group": [
+"text"
+],
+"show/interface.Vlan.id": [
+"text"
+],
+"show/interface.Vlan.index": [
+"number"
+],
+"show/interface.Vlan.interface-name": [
+"text"
+],
+"show/interface.Vlan.ipv6.addresses[].address": [
+"text"
+],
+"show/interface.Vlan.ipv6.addresses[].prefix-length": [
+"number"
+],
+"show/interface.Vlan.ipv6.addresses[].proto": [
+"text"
+],
+"show/interface.Vlan.ipv6.addresses[].valid-lifetime": [
+"text"
+],
+"show/interface.Vlan.ipv6.defaultgw": [
+"flag"
+],
+"show/interface.Vlan.link": [
+"text"
+],
+"show/interface.Vlan.mac": [
+"text"
+],
+"show/interface.Vlan.mask": [
+"text"
+],
+"show/interface.Vlan.mtu": [
+"number"
+],
+"show/interface.Vlan.priority": [
+"number"
+],
+"show/interface.Vlan.security-level": [
+"text"
+],
+"show/interface.Vlan.state": [
+"text"
+],
+"show/interface.Vlan.summary.layer.conf": [
+"text"
+],
+"show/interface.Vlan.summary.layer.ctrl": [
+"text"
+],
+"show/interface.Vlan.summary.layer.ipv4": [
+"text"
+],
+"show/interface.Vlan.summary.layer.ipv6": [
+"text"
+],
+"show/interface.Vlan.summary.layer.link": [
+"text"
+],
+"show/interface.Vlan.traits[]": [
+"text"
+],
+"show/interface.Vlan.tx-queue-length": [
+"number"
+],
+"show/interface.Vlan.type": [
+"text"
+],
+"show/interface.Vlan.uptime": [
+"number"
+],
+"show/interface.Vlan.usedby[]": [
+"text"
+],
+"show/interface.WifiMaster.admin-only": [
+"flag"
+],
+"show/interface.WifiMaster.bandwidth": [
+"text"
+],
+"show/interface.WifiMaster.bitrate": [
+"number"
+],
+"show/interface.WifiMaster.busy-channels[]": [
+"number"
+],
+"show/interface.WifiMaster.channel": [
+"number"
+],
+"show/interface.WifiMaster.connected": [
+"text"
+],
+"show/interface.WifiMaster.description": [
+"text"
+],
+"show/interface.WifiMaster.hwstate": [
+"text"
+],
+"show/interface.WifiMaster.id": [
+"text"
+],
+"show/interface.WifiMaster.index": [
+"number"
+],
+"show/interface.WifiMaster.interface-name": [
+"text"
+],
+"show/interface.WifiMaster.link": [
+"text"
+],
+"show/interface.WifiMaster.mtu": [
+"number"
+],
+"show/interface.WifiMaster.state": [
+"text"
+],
+"show/interface.WifiMaster.summary.layer.conf": [
+"text"
+],
+"show/interface.WifiMaster.summary.layer.link": [
+"text"
+],
+"show/interface.WifiMaster.temperature": [
+"number"
+],
+"show/interface.WifiMaster.traits[]": [
+"text"
+],
+"show/interface.WifiMaster.tx-queue-length": [
+"number"
+],
+"show/interface.WifiMaster.type": [
+"text"
+],
+"show/interface.WifiStation.admin-only": [
+"flag"
+],
+"show/interface.WifiStation.ap": [
+"text"
+],
+"show/interface.WifiStation.auth-type": [
+"text"
+],
+"show/interface.WifiStation.connected": [
+"text"
+],
+"show/interface.WifiStation.description": [
+"text"
+],
+"show/interface.WifiStation.encryption": [
+"text"
+],
+"show/interface.WifiStation.global": [
+"flag"
+],
+"show/interface.WifiStation.id": [
+"text"
+],
+"show/interface.WifiStation.index": [
+"number"
+],
+"show/interface.WifiStation.interface-name": [
+"text"
+],
+"show/interface.WifiStation.link": [
+"text"
+],
+"show/interface.WifiStation.mac": [
+"text"
+],
+"show/interface.WifiStation.mtu": [
+"number"
+],
+"show/interface.WifiStation.security-level": [
+"text"
+],
+"show/interface.WifiStation.state": [
+"text"
+],
+"show/interface.WifiStation.summary.layer.conf": [
+"text"
+],
+"show/interface.WifiStation.summary.layer.ctrl": [
+"text"
+],
+"show/interface.WifiStation.summary.layer.ipv4": [
+"text"
+],
+"show/interface.WifiStation.summary.layer.ipv6": [
+"text"
+],
+"show/interface.WifiStation.summary.layer.link": [
+"text"
+],
+"show/interface.WifiStation.traits[]": [
+"text"
+],
+"show/interface.WifiStation.tx-queue-length": [
+"number"
+],
+"show/interface.WifiStation.type": [
+"text"
+],
+"show/interface.Wireguard.address": [
+"text"
+],
+"show/interface.Wireguard.admin-only": [
+"flag"
+],
+"show/interface.Wireguard.connected": [
+"text"
+],
+"show/interface.Wireguard.defaultgw": [
+"flag"
+],
+"show/interface.Wireguard.description": [
+"text"
+],
+"show/interface.Wireguard.global": [
+"flag"
+],
+"show/interface.Wireguard.id": [
+"text"
+],
+"show/interface.Wireguard.index": [
+"number"
+],
+"show/interface.Wireguard.interface-name": [
+"text"
+],
+"show/interface.Wireguard.ipv6.defaultgw": [
+"flag"
+],
+"show/interface.Wireguard.link": [
+"text"
+],
+"show/interface.Wireguard.mask": [
+"text"
+],
+"show/interface.Wireguard.mtu": [
+"number"
+],
+"show/interface.Wireguard.priority": [
+"number"
+],
+"show/interface.Wireguard.security-level": [
+"text"
+],
+"show/interface.Wireguard.state": [
+"text"
+],
+"show/interface.Wireguard.summary.layer.conf": [
+"text"
+],
+"show/interface.Wireguard.summary.layer.ctrl": [
+"text"
+],
+"show/interface.Wireguard.summary.layer.ipv4": [
+"text"
+],
+"show/interface.Wireguard.summary.layer.ipv6": [
+"text"
+],
+"show/interface.Wireguard.summary.layer.link": [
+"text"
+],
+"show/interface.Wireguard.traits[]": [
+"text"
+],
+"show/interface.Wireguard.tx-queue-length": [
+"number"
+],
+"show/interface.Wireguard.type": [
+"text"
+],
+"show/interface.Wireguard.uptime": [
+"number"
+],
+"show/interface.Wireguard.wireguard.listen-port": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].description": [
+"text"
+],
+"show/interface.Wireguard.wireguard.peer[].enabled": [
+"flag"
+],
+"show/interface.Wireguard.wireguard.peer[].fwmark": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].last-handshake": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].local-endpoint-address": [
+"text"
+],
+"show/interface.Wireguard.wireguard.peer[].local-port": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].online": [
+"flag"
+],
+"show/interface.Wireguard.wireguard.peer[].public-key": [
+"text"
+],
+"show/interface.Wireguard.wireguard.peer[].remote-endpoint-address": [
+"text"
+],
+"show/interface.Wireguard.wireguard.peer[].remote-port": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].rxbytes": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].txbytes": [
+"number"
+],
+"show/interface.Wireguard.wireguard.peer[].via": [
+"text"
+],
+"show/interface.Wireguard.wireguard.public-key": [
+"text"
+],
+"show/interface.Wireguard.wireguard.status": [
+"text"
+],
+"show/interface.XGigabitEthernet.address": [
+"text"
+],
+"show/interface.XGigabitEthernet.admin-only": [
+"flag"
+],
+"show/interface.XGigabitEthernet.auth-type": [
+"text"
+],
+"show/interface.XGigabitEthernet.connected": [
+"text"
+],
+"show/interface.XGigabitEthernet.defaultgw": [
+"flag"
+],
+"show/interface.XGigabitEthernet.description": [
+"text"
+],
+"show/interface.XGigabitEthernet.global": [
+"flag"
+],
+"show/interface.XGigabitEthernet.id": [
+"text"
+],
+"show/interface.XGigabitEthernet.index": [
+"number"
+],
+"show/interface.XGigabitEthernet.interface-name": [
+"text"
+],
+"show/interface.XGigabitEthernet.ipv6.addresses[].address": [
+"text"
+],
+"show/interface.XGigabitEthernet.ipv6.addresses[].prefix-length": [
+"number"
+],
+"show/interface.XGigabitEthernet.ipv6.addresses[].proto": [
+"text"
+],
+"show/interface.XGigabitEthernet.ipv6.addresses[].valid-lifetime": [
+"text"
+],
+"show/interface.XGigabitEthernet.ipv6.defaultgw": [
+"flag"
+],
+"show/interface.XGigabitEthernet.link": [
+"text"
+],
+"show/interface.XGigabitEthernet.mac": [
+"text"
+],
+"show/interface.XGigabitEthernet.mask": [
+"text"
+],
+"show/interface.XGigabitEthernet.mtu": [
+"number"
+],
+"show/interface.XGigabitEthernet.port.*": [
+"flag",
+"number",
+"text"
+],
+"show/interface.XGigabitEthernet.port.*[]": [
+"text"
+],
+"show/interface.XGigabitEthernet.port.*[].for": [
+"text"
+],
+"show/interface.XGigabitEthernet.port.*[].role": [
+"text"
+],
+"show/interface.XGigabitEthernet.priority": [
+"number"
+],
+"show/interface.XGigabitEthernet.security-level": [
+"text"
+],
+"show/interface.XGigabitEthernet.state": [
+"text"
+],
+"show/interface.XGigabitEthernet.summary.layer.conf": [
+"text"
+],
+"show/interface.XGigabitEthernet.summary.layer.ctrl": [
+"text"
+],
+"show/interface.XGigabitEthernet.summary.layer.ipv4": [
+"text"
+],
+"show/interface.XGigabitEthernet.summary.layer.ipv6": [
+"text"
+],
+"show/interface.XGigabitEthernet.summary.layer.link": [
+"text"
+],
+"show/interface.XGigabitEthernet.traits[]": [
+"text"
+],
+"show/interface.XGigabitEthernet.tx-queue-length": [
+"number"
+],
+"show/interface.XGigabitEthernet.type": [
+"text"
+],
+"show/interface.XGigabitEthernet.uptime": [
+"number"
+]
+},
+"show/interface/stat": {
+"show/interface/stat.last-overflow": [
+"text"
+],
+"show/interface/stat.rx-broadcast-packets": [
+"number"
+],
+"show/interface/stat.rx-multicast-packets": [
+"number"
+],
+"show/interface/stat.rxbytes": [
+"number"
+],
+"show/interface/stat.rxdropped": [
+"number"
+],
+"show/interface/stat.rxerrors": [
+"number"
+],
+"show/interface/stat.rxpackets": [
+"number"
+],
+"show/interface/stat.rxspeed": [
+"number"
+],
+"show/interface/stat.timestamp": [
+"text"
+],
+"show/interface/stat.tx-broadcast-packets": [
+"number"
+],
+"show/interface/stat.tx-multicast-packets": [
+"number"
+],
+"show/interface/stat.txbytes": [
+"number"
+],
+"show/interface/stat.txdropped": [
+"number"
+],
+"show/interface/stat.txerrors": [
+"number"
+],
+"show/interface/stat.txpackets": [
+"number"
+],
+"show/interface/stat.txspeed": [
+"number"
+]
+},
+"show/ip/hotspot": {
+"show/ip/hotspot.host[]._11[]": [
+"text"
+],
+"show/ip/hotspot.host[].access": [
+"text"
+],
+"show/ip/hotspot.host[].active": [
+"flag"
+],
+"show/ip/hotspot.host[].ap": [
+"text"
+],
+"show/ip/hotspot.host[].authenticated": [
+"flag"
+],
+"show/ip/hotspot.host[].auto-negotiation": [
+"flag"
+],
+"show/ip/hotspot.host[].description": [
+"text"
+],
+"show/ip/hotspot.host[].dhcp.expires": [
+"number"
+],
+"show/ip/hotspot.host[].dhcp.static": [
+"flag"
+],
+"show/ip/hotspot.host[].dl-mu": [
+"flag"
+],
+"show/ip/hotspot.host[].dl-ofdma": [
+"flag"
+],
+"show/ip/hotspot.host[].dns-filter.engine": [
+"text"
+],
+"show/ip/hotspot.host[].dns-filter.level": [
+"text"
+],
+"show/ip/hotspot.host[].dns-filter.mode": [
+"text"
+],
+"show/ip/hotspot.host[].dns-filter.profile": [
+"text"
+],
+"show/ip/hotspot.host[].duplex": [
+"flag"
+],
+"show/ip/hotspot.host[].ebf": [
+"flag"
+],
+"show/ip/hotspot.host[].firmware": [
+"text"
+],
+"show/ip/hotspot.host[].first-seen": [
+"number"
+],
+"show/ip/hotspot.host[].gi": [
+"number"
+],
+"show/ip/hotspot.host[].hostname": [
+"text"
+],
+"show/ip/hotspot.host[].ht": [
+"number"
+],
+"show/ip/hotspot.host[].http-host": [
+"text"
+],
+"show/ip/hotspot.host[].http-port": [
+"number"
+],
+"show/ip/hotspot.host[].interface.description": [
+"text"
+],
+"show/ip/hotspot.host[].interface.id": [
+"text"
+],
+"show/ip/hotspot.host[].interface.name": [
+"text"
+],
+"show/ip/hotspot.host[].ip": [
+"text"
+],
+"show/ip/hotspot.host[].last-seen": [
+"number"
+],
+"show/ip/hotspot.host[].link": [
+"text"
+],
+"show/ip/hotspot.host[].mac": [
+"text"
+],
+"show/ip/hotspot.host[].mcs": [
+"number"
+],
+"show/ip/hotspot.host[].mld": [
+"flag"
+],
+"show/ip/hotspot.host[].mode": [
+"text"
+],
+"show/ip/hotspot.host[].mws-backhaul": [
+"flag"
+],
+"show/ip/hotspot.host[].mws._11[]": [
+"text"
+],
+"show/ip/hotspot.host[].mws.ap": [
+"text"
+],
+"show/ip/hotspot.host[].mws.authenticated": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.cid": [
+"text"
+],
+"show/ip/hotspot.host[].mws.dl-mu": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.dl-ofdma": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.duplex": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.ebf": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.gi": [
+"number"
+],
+"show/ip/hotspot.host[].mws.ht": [
+"number"
+],
+"show/ip/hotspot.host[].mws.mcs": [
+"number"
+],
+"show/ip/hotspot.host[].mws.mld": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.mode": [
+"text"
+],
+"show/ip/hotspot.host[].mws.port": [
+"text"
+],
+"show/ip/hotspot.host[].mws.psm": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.roam": [
+"text"
+],
+"show/ip/hotspot.host[].mws.rssi": [
+"number"
+],
+"show/ip/hotspot.host[].mws.security": [
+"text"
+],
+"show/ip/hotspot.host[].mws.speed": [
+"number"
+],
+"show/ip/hotspot.host[].mws.ssid": [
+"text"
+],
+"show/ip/hotspot.host[].mws.txrate": [
+"number"
+],
+"show/ip/hotspot.host[].mws.txss": [
+"number"
+],
+"show/ip/hotspot.host[].mws.ul-mu": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.ul-ofdma": [
+"flag"
+],
+"show/ip/hotspot.host[].mws.uptime": [
+"number"
+],
+"show/ip/hotspot.host[].mws.wlan": [
+"text"
+],
+"show/ip/hotspot.host[].name": [
+"text"
+],
+"show/ip/hotspot.host[].pmf": [
+"flag"
+],
+"show/ip/hotspot.host[].policy": [
+"text"
+],
+"show/ip/hotspot.host[].port": [
+"text"
+],
+"show/ip/hotspot.host[].priority": [
+"number"
+],
+"show/ip/hotspot.host[].psm": [
+"flag"
+],
+"show/ip/hotspot.host[].region": [
+"text"
+],
+"show/ip/hotspot.host[].registered": [
+"flag"
+],
+"show/ip/hotspot.host[].roam": [
+"text"
+],
+"show/ip/hotspot.host[].rssi": [
+"number"
+],
+"show/ip/hotspot.host[].rxbytes": [
+"number"
+],
+"show/ip/hotspot.host[].schedule": [
+"text"
+],
+"show/ip/hotspot.host[].security": [
+"text"
+],
+"show/ip/hotspot.host[].speed": [
+"number"
+],
+"show/ip/hotspot.host[].ssid": [
+"text"
+],
+"show/ip/hotspot.host[].system-mode": [
+"text"
+],
+"show/ip/hotspot.host[].traffic-shape.mode": [
+"text"
+],
+"show/ip/hotspot.host[].traffic-shape.rx": [
+"number"
+],
+"show/ip/hotspot.host[].traffic-shape.schedule": [
+"text"
+],
+"show/ip/hotspot.host[].traffic-shape.tx": [
+"number"
+],
+"show/ip/hotspot.host[].txbytes": [
+"number"
+],
+"show/ip/hotspot.host[].txrate": [
+"number"
+],
+"show/ip/hotspot.host[].txss": [
+"number"
+],
+"show/ip/hotspot.host[].ul-mu": [
+"flag"
+],
+"show/ip/hotspot.host[].ul-ofdma": [
+"flag"
+],
+"show/ip/hotspot.host[].uptime": [
+"number"
+],
+"show/ip/hotspot.host[].via": [
+"text"
+],
+"show/ip/hotspot.host[].ws-discovery.hw": [
+"text"
+],
+"show/ip/hotspot.host[].ws-discovery.name": [
+"text"
+],
+"show/ip/hotspot.host[].ws-discovery.onvif-device": [
+"text"
+]
+},
+"show/mws/member": {
+"show/mws/member[].associations": [
+"number"
+],
+"show/mws/member[].backhaul.ap": [
+"text"
+],
+"show/mws/member[].backhaul.authenticated": [
+"flag"
+],
+"show/mws/member[].backhaul.bridge": [
+"text"
+],
+"show/mws/member[].backhaul.cost": [
+"number"
+],
+"show/mws/member[].backhaul.dl-mu": [
+"flag"
+],
+"show/mws/member[].backhaul.duplex": [
+"text"
+],
+"show/mws/member[].backhaul.ebf": [
+"flag"
+],
+"show/mws/member[].backhaul.gi": [
+"number"
+],
+"show/mws/member[].backhaul.ht": [
+"number"
+],
+"show/mws/member[].backhaul.mcs": [
+"number"
+],
+"show/mws/member[].backhaul.mld": [
+"flag"
+],
+"show/mws/member[].backhaul.mode": [
+"text"
+],
+"show/mws/member[].backhaul.pmf": [
+"flag"
+],
+"show/mws/member[].backhaul.port-label": [
+"text"
+],
+"show/mws/member[].backhaul.psm": [
+"flag"
+],
+"show/mws/member[].backhaul.root": [
+"text"
+],
+"show/mws/member[].backhaul.rssi": [
+"number"
+],
+"show/mws/member[].backhaul.security": [
+"text"
+],
+"show/mws/member[].backhaul.speed": [
+"text"
+],
+"show/mws/member[].backhaul.txrate": [
+"number"
+],
+"show/mws/member[].backhaul.txss": [
+"number"
+],
+"show/mws/member[].backhaul.uplink": [
+"text"
+],
+"show/mws/member[].backhaul.uptime": [
+"number"
+],
+"show/mws/member[].capabilities.acme": [
+"flag"
+],
+"show/mws/member[].capabilities.auth-token": [
+"flag"
+],
+"show/mws/member[].capabilities.auto-ap-shutdown": [
+"flag"
+],
+"show/mws/member[].capabilities.backhaul-bss": [
+"flag"
+],
+"show/mws/member[].capabilities.cloud": [
+"flag"
+],
+"show/mws/member[].capabilities.comp-status": [
+"flag"
+],
+"show/mws/member[].capabilities.controller": [
+"flag"
+],
+"show/mws/member[].capabilities.country-code": [
+"flag"
+],
+"show/mws/member[].capabilities.dual-band": [
+"flag"
+],
+"show/mws/member[].capabilities.embedded-modem": [
+"flag"
+],
+"show/mws/member[].capabilities.gcmp256": [
+"flag"
+],
+"show/mws/member[].capabilities.mac-band": [
+"flag"
+],
+"show/mws/member[].capabilities.mlo": [
+"flag"
+],
+"show/mws/member[].capabilities.mode-hw": [
+"flag"
+],
+"show/mws/member[].capabilities.mws-assoc": [
+"flag"
+],
+"show/mws/member[].capabilities.new-commit": [
+"flag"
+],
+"show/mws/member[].capabilities.new-password-api": [
+"flag"
+],
+"show/mws/member[].capabilities.notify": [
+"flag"
+],
+"show/mws/member[].capabilities.owe": [
+"flag"
+],
+"show/mws/member[].capabilities.password-ndw4": [
+"flag"
+],
+"show/mws/member[].capabilities.sae-ext-key": [
+"flag"
+],
+"show/mws/member[].capabilities.security-level.cloud-control2": [
+"flag"
+],
+"show/mws/member[].capabilities.security-level.interface": [
+"flag"
+],
+"show/mws/member[].capabilities.seg-band-steering": [
+"flag"
+],
+"show/mws/member[].capabilities.sta-mask": [
+"flag"
+],
+"show/mws/member[].capabilities.stp-encapsulation": [
+"flag"
+],
+"show/mws/member[].capabilities.vht40": [
+"flag"
+],
+"show/mws/member[].capabilities.wind": [
+"flag"
+],
+"show/mws/member[].capabilities.wpa-eap": [
+"flag"
+],
+"show/mws/member[].capabilities.wpa3": [
+"flag"
+],
+"show/mws/member[].cid": [
+"text"
+],
+"show/mws/member[].cloud-agent-state": [
+"text"
+],
+"show/mws/member[].fqdn": [
+"text"
+],
+"show/mws/member[].fqdn-certificate-valid": [
+"flag"
+],
+"show/mws/member[].fw": [
+"text"
+],
+"show/mws/member[].fw-available": [
+"text"
+],
+"show/mws/member[].fw-release": [
+"text"
+],
+"show/mws/member[].fw-release-available": [
+"text"
+],
+"show/mws/member[].fw-update-sandbox": [
+"text"
+],
+"show/mws/member[].fw-update-sandboxes[].name": [
+"text"
+],
+"show/mws/member[].fw-update-sandboxes[].version": [
+"text"
+],
+"show/mws/member[].hw_id": [
+"text"
+],
+"show/mws/member[].hw_type": [
+"text"
+],
+"show/mws/member[].internet-available": [
+"flag"
+],
+"show/mws/member[].ip": [
+"text"
+],
+"show/mws/member[].known-host": [
+"text"
+],
+"show/mws/member[].license": [
+"text"
+],
+"show/mws/member[].mac": [
+"text"
+],
+"show/mws/member[].mode": [
+"text"
+],
+"show/mws/member[].model": [
+"text"
+],
+"show/mws/member[].port[].appearance": [
+"text"
+],
+"show/mws/member[].port[].duplex": [
+"text"
+],
+"show/mws/member[].port[].label": [
+"text"
+],
+"show/mws/member[].port[].link": [
+"text"
+],
+"show/mws/member[].port[].speed": [
+"text"
+],
+"show/mws/member[].rci.errors": [
+"number"
+],
+"show/mws/member[].region": [
+"text"
+],
+"show/mws/member[].system.cpuload": [
+"number"
+],
+"show/mws/member[].system.memory": [
+"text"
+],
+"show/mws/member[].system.uptime": [
+"text"
+],
+"show/mws/member[].wireless.band[].index": [
+"text"
+]
+},
+"show/ndns": {
+"show/ndns.access": [
+"text"
+],
+"show/ndns.access6": [
+"text"
+],
+"show/ndns.address": [
+"text"
+],
+"show/ndns.address6": [
+"text"
+],
+"show/ndns.booked": [
+"text"
+],
+"show/ndns.domain": [
+"text"
+],
+"show/ndns.name": [
+"text"
+],
+"show/ndns.ttp.address": [
+"text"
+],
+"show/ndns.ttp.address6": [
+"text"
+],
+"show/ndns.ttp.direct": [
+"flag"
+],
+"show/ndns.ttp.interface": [
+"text"
+],
+"show/ndns.ttp.tunnel[].client": [
+"text"
+],
+"show/ndns.ttp.tunnel[].default-fqdn": [
+"text"
+],
+"show/ndns.ttp.tunnel[].destination": [
+"text"
+],
+"show/ndns.ttp.tunnel[].dialback": [
+"text"
+],
+"show/ndns.ttp.tunnel[].idle": [
+"number"
+],
+"show/ndns.ttp.tunnel[].linger": [
+"number"
+],
+"show/ndns.ttp.tunnel[].target": [
+"text"
+],
+"show/ndns.ttp.tunnel[].target-local": [
+"text"
+],
+"show/ndns.ttp.tunnel[].target-remote": [
+"text"
+],
+"show/ndns.ttp.tunnel[].timeout": [
+"number"
+],
+"show/ndns.ttp.tunnel[].uptime": [
+"number"
+],
+"show/ndns.updated": [
+"flag"
+],
+"show/ndns.xns": [
+"text"
+]
+},
+"show/ping-check": {
+"show/ping-check.pingcheck[].host[]": [
+"text"
+],
+"show/ping-check.pingcheck[].interface.*.failcount": [
+"number"
+],
+"show/ping-check.pingcheck[].interface.*.ignore-fail": [
+"flag"
+],
+"show/ping-check.pingcheck[].interface.*.ipcache[].addresses[]": [
+"text"
+],
+"show/ping-check.pingcheck[].interface.*.ipcache[].host": [
+"text"
+],
+"show/ping-check.pingcheck[].interface.*.status": [
+"text"
+],
+"show/ping-check.pingcheck[].interface.*.successcount": [
+"number"
+],
+"show/ping-check.pingcheck[].max-fails": [
+"number"
+],
+"show/ping-check.pingcheck[].mode": [
+"text"
+],
+"show/ping-check.pingcheck[].port": [
+"number"
+],
+"show/ping-check.pingcheck[].profile": [
+"text"
+],
+"show/ping-check.pingcheck[].update-interval": [
+"number"
+]
+},
+"show/system": {
+"show/system.connfree": [
+"number"
+],
+"show/system.conntotal": [
+"number"
+],
+"show/system.cpuload": [
+"number"
+],
+"show/system.domainname": [
+"text"
+],
+"show/system.hostname": [
+"text"
+],
+"show/system.membuffers": [
+"number"
+],
+"show/system.memcache": [
+"number"
+],
+"show/system.memfree": [
+"number"
+],
+"show/system.memory": [
+"text"
+],
+"show/system.memtotal": [
+"number"
+],
+"show/system.swap": [
+"text"
+],
+"show/system.swapfree": [
+"number"
+],
+"show/system.swaptotal": [
+"number"
+],
+"show/system.uptime": [
+"text"
+]
+},
+"show/version": {
+"show/version.arch": [
+"text"
+],
+"show/version.bsp.cdate": [
+"text"
+],
+"show/version.bsp.exact": [
+"text"
+],
+"show/version.consent": [
+"text"
+],
+"show/version.description": [
+"text"
+],
+"show/version.device": [
+"text"
+],
+"show/version.hw_id": [
+"text"
+],
+"show/version.hw_type": [
+"text"
+],
+"show/version.hw_version": [
+"text"
+],
+"show/version.manufacturer": [
+"text"
+],
+"show/version.model": [
+"text"
+],
+"show/version.ndm.cdate": [
+"text"
+],
+"show/version.ndm.exact": [
+"text"
+],
+"show/version.ndw.components": [
+"text"
+],
+"show/version.ndw.features": [
+"text"
+],
+"show/version.ndw3.version": [
+"text"
+],
+"show/version.ndw4.version": [
+"text"
+],
+"show/version.region": [
+"text"
+],
+"show/version.release": [
+"text"
+],
+"show/version.sandbox": [
+"text"
+],
+"show/version.series": [
+"text"
+],
+"show/version.title": [
+"text"
+],
+"show/version.vendor": [
+"text"
+]
+}
+}

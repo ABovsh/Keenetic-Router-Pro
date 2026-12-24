@@ -44,7 +44,7 @@ BOOT_GRACE = 300.0
 DEADBAND = 1e8
 SILENT = ("unavailable", "unknown", None)
 OUTAGE_LOGS = ("Error fetching", "Timeout fetching", "Error communicating", "Unexpected error fetching",
-               "Authentication failed")
+               "Authentication failed", "The router refuses RCI on this address")
 
 CRITICAL = ("show/system", "show/interface", "batch")
 # Which reads an entity stands on, besides the critical ones.
@@ -265,7 +265,7 @@ class Life:
             }
         else:
             counters = {"public_ip": Truth(None), "uptime": Truth(None)}
-            still = Truth(0, kind="any") if up and line.linked else Truth(None)
+            still = Truth(0, kind="any") if line.linked else Truth(None)  # after a boot: a true 0
             counters |= dict.fromkeys(("rx_bytes", "tx_bytes", "rx_throughput"), still)
         found = {name + key: value for key, value in counters.items()}
         found[name + "connected"] = Truth(works)
@@ -290,6 +290,7 @@ class Life:
 
     def note_troubles(self) -> None:
         now, router = self.clock.monotonic(), self.router
+        self.note_shut()
         everything = (
             not self.world.loaded or not router.answers or not router.services or router.latency > 5
             or router.lost_replies or router.locked_down or router.password_changed
@@ -434,6 +435,8 @@ class Life:
             silent = shown in SILENT
             fits = truth.fits(shown)
             calm = now - ended
+            if name.startswith("mesh_") and self.extenders_unread:
+                continue
             if calm > truth.lag and calm > RECOVERY and now - since > truth.lag:
                 if truth.kind != "word" and truth.value is not None and not fits and not silent:
                     # A steady clock or counter: compare with a moment ago too.
@@ -467,7 +470,8 @@ class Life:
                 if self.router.broken.get(leaf) in ("503", "inline")
             ]
         if name.endswith("_connected") and any(
-            name == f"wan_{line.id}_connected" and not line.checked for line in self.router.lines.values()
+            name == f"wan_{line.id}_connected" and not (line.checked and line.addressed)
+            for line in self.router.lines.values()
         ):
             since = since[:1]
         began = min((moment for moment in since if moment is not None), default=None)
@@ -491,14 +495,22 @@ class Life:
     @property
     def shut_out(self) -> bool:
         """An answer that says there is nothing to show: it is not waited out."""
+        return self.clock.monotonic() - self.shut_lately < FAST
+
+    def note_shut(self) -> None:
         router = self.router
-        return router.password_changed or router.locked_down or any(
+        if router.password_changed or router.locked_down or any(
             # By design: an empty system or interface table ends the refresh.
             router.broken.get(leaf) in ("empty", "garbage") for leaf in ("show/system", "show/interface")
-        )
+        ):
+            self.shut_lately = self.clock.monotonic()
+
+    shut_lately = float("-inf")
 
     def watch_strangers(self, entities: dict) -> None:
         """One extender is one device, whatever the router calls it for a moment."""
+        if self.extenders_unread:
+            return
         nodes = tuple(f"mesh_{cid.replace('-', '_')}_" for cid in self.router.nodes)
         for name in entities:
             if name.startswith("mesh_") and name != "mesh_system_state" and not name.startswith(nodes):
@@ -636,6 +648,7 @@ class Life:
             self.expired_at = None
 
     wrong_from: float | None = None
+    extenders_unread = False
 
     def count_write(self, name: str, when: float) -> None:
         self.writes.setdefault(name, deque()).append(when)
@@ -677,7 +690,9 @@ class Life:
             settled = all(now - t.ended > RECOVERY for t in trouble)
             if is_down and settled and up and router.uptime > BOOT_GRACE + FAST and now - self.down_since[name] > FAST:
                 self.down_low[name] += step
-            if self.world.loaded and now - self.down_lately.get(name, -1e9) <= FAST and router.uptime >= BOOT_GRACE - 30:
+            if self.world.loaded and now - self.down_lately.get(name, -1e9) <= FAST and (
+                router.uptime >= BOOT_GRACE - 30 or router.uptime <= FAST  # the poll that spans the reboot
+            ):
                 self.down_high[name] += step
         if self.world.loaded and readable:
             self.compare_downtime(now)
@@ -931,6 +946,7 @@ class Life:
             return
         version = router.offer
         said = await self.press("firmware_update")
+        self.troubles["all"].note(self.clock.monotonic(), True)  # it was rebooting meanwhile
         if said is None and router.title != version:
             self.fail("called an installation finished before it was", version, router.title)
         elif said and router.title == version and "unavailable" not in said:
@@ -940,6 +956,7 @@ class Life:
 
     async def do_break(self, leaf: str, how: str) -> None:
         self.router.broken[leaf] = how
+        self.router.broken_from[leaf] = self.clock.monotonic()
 
     async def do_mend(self) -> None:
         self.router.broken.clear()
@@ -1037,6 +1054,8 @@ class Life:
         """A fresh start has announced nothing and knows nobody."""
         now = self.clock.monotonic()
         self.started = now
+        # Nothing tells it from firmware that has no table of extenders.
+        self.extenders_unread = self.router.broken.get("show/mws/member") in ("404", "empty")
         self.troubles["all"].note(now, True)
         self.troubles["all"].began = min(self.troubles["all"].began, now)
         self.told_default, self.told_home, self.told_since = "nothing", None, float("-inf")

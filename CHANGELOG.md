@@ -21,6 +21,7 @@ git log.
 - **One missed ping check answer no longer looks like restored internet.** This happened when the router answered with nothing at all.
 - **An IPsec tunnel no longer reads disconnected when the router leaves out its status.** The last state stays for a few updates, then the tunnel turns unavailable.
 - **Connection Policy no longer falls back to Default or unknown while the router starts.** A blocked device also stays blocked if its settings could not be read.
+- **A mesh extender no longer appears twice when Home Assistant starts together with the router.** The second copy was named by its MAC address.
 - **The installed firmware version no longer goes blank after one missed reading.** The last known version stays.
 - **Bandwidth Limit no longer shows an old limit for a device that is away.** It keeps the last value read from the router.
 

@@ -26,6 +26,13 @@ SECOND_HOST = "192.0.2.65"
 POWER_ON = 45.0
 SERVICES_UP = 75.0
 CHECK_EVERY, CHECK_FAILS = 10.0, 3
+# Some services come up later still; the extender table is first missing, then empty.
+LATE = {"show/ping-check": 15.0, "ip/policy": 20.0, "show/ipsec": 40.0, "show/mws/member": 130.0}
+EMPTY_FROM = 60.0
+# An empty device table or a missing ping check that lasts is believed, by design,
+# so as a trouble it is a short one.
+BRIEF = {("show/ip/hotspot/host", "empty"), ("show/ping-check", "empty"), ("show/ping-check", "404")}
+BRIEFLY = 130.0
 
 
 class Missing(Exception):
@@ -172,6 +179,7 @@ class Router:
         self.powered = self.net = True
         self.latency, self.lost_replies = 0.05, False
         self.broken: dict[str, str] = {}
+        self.broken_from: dict[str, float] = {}
         self.locked_down = False
         self.refuse_commands: str | None = None
         self.lose_command_reply = False
@@ -258,6 +266,12 @@ class Router:
             step = min(5.0, now - self.ticked)
             self.ticked += step
             self._pass(step)
+        for leaf, how in list(self.broken.items()):
+            # Without a link field only the neighbours tell who left; for long
+            # nothing does, and the device table is believed alone.
+            alone = leaf == "show/ip/neighbour" and not self.model.link_field
+            if ((leaf, how) in BRIEF or alone) and now - self.broken_from.get(leaf, now) >= BRIEFLY:
+                del self.broken[leaf]
 
     def _pass(self, step: float) -> None:
         if self.installs_until is not None and self.ticked >= self.installs_until:
@@ -429,6 +443,11 @@ class Router:
         boot_only = path in ("show/system", "show/version", "show/interface", "components/check-update")
         if not self.services and not boot_only:
             raise Missing(path)
+        up = self.uptime - SERVICES_UP
+        if up < LATE.get(path, 0.0):
+            if path == "show/mws/member" and up >= EMPTY_FROM:
+                return []
+            raise Missing(path)
         reader = self.LEAVES.get(path)
         if reader is None:
             raise Missing(path)
@@ -538,7 +557,7 @@ class Router:
             rows[radio] = {
                 "id": radio, "index": index, "type": "WifiMaster", "link": "up", "connected": "yes",
                 "state": "up", "hwstate": "on", "channel": 6, "temperature": temperature,
-                "summary": self._layers(on=True, link=True, ipv4=True),
+                "summary": {"layer": {"conf": "running", "link": "running"}},
             }
         for ap, ssid in self.aps.items():
             on = self.is_up(ap)
@@ -593,7 +612,7 @@ class Router:
         }
         if line.type == "PPPoE":
             # A session, not a wire: without its carrier there is none.
-            row |= {"via": "GigabitEthernet1", "state": "up" if linked else "down"}
+            row |= {"state": "up" if linked else "down"}
         if addressed:
             row |= {"address": line.address, "mask": "255.255.255.0",
                     "uptime": int(self.now() - (line.up_since or self.now()))}
@@ -709,7 +728,7 @@ class Router:
             for name in self.tunnels
         }
 
-    def _members(self) -> dict[str, Any]:
+    def _members(self) -> list[dict[str, Any]]:
         rows = []
         for node in self.nodes.values():
             rows.append({
@@ -724,7 +743,7 @@ class Router:
                            "uptime": str(int(self.now() - node.booted))},
                 "rci": {"errors": 0 if node.online else 3},
             })
-        return {"member": rows}
+        return rows
 
     def _policies(self) -> dict[str, Any]:
         return {
@@ -759,7 +778,8 @@ class Router:
         """One CLI line. The router answers 200 and puts a refusal in the text."""
         if command.startswith(("show ", "ip ping ")):
             if command == "show ip neighbour" and self.services:
-                return 200, {**self._leaf("show/ip/neighbour"), "prompt": "(config)"}, []
+                table = self._leaf("show/ip/neighbour")
+                return 200, {**table, "prompt": "(config)"} if isinstance(table, dict) else table, []
             if found := re.fullmatch(r"show interface (\S+) stat", command):
                 return 200, self._stat(found[1]) or not_found(command), []
             return 200, {"message": ["1 packets transmitted, 1 received"]}, []

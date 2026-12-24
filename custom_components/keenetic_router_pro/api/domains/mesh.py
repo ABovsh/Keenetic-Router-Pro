@@ -134,7 +134,7 @@ class MeshMixin:
             raise
         except (KeeneticApiError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as err:
             # "not found" durumunda tekrar denemeyip cache'leyelim
-            if _is_endpoint_missing(err) and not self._mws_members_seen:
+            if _is_endpoint_missing(err) and not self._mws_members_seen and not self._booting:
                 self._mws_member_supported = False
                 return self._mesh_fallback(fallback_nodes, clients_stale)
 
@@ -160,9 +160,10 @@ class MeshMixin:
         a glitch (e.g. MWS restarting with the router), not a new topology.
         The MAC-keyed fallback would then create a second set of devices and
         strand the CID-keyed ones, so raise and let the coordinator keep its
-        snapshot instead.
+        snapshot instead. The same holds while the router still starts: its
+        hosts come up before the controller does.
         """
-        if getattr(self, "_mws_members_seen", False):
+        if self._mws_members_seen or self._booting:
             raise KeeneticApiError("MWS controller returned no members")
         if clients_stale:
             raise KeeneticApiError("No current client list to read mesh nodes from")

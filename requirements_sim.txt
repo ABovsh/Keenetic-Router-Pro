@@ -1,0 +1,4 @@
+# The simulated lives (tests_sim) run in a real Home Assistant.
+homeassistant
+habluetooth<10
+pytest-homeassistant-custom-component>=0.13.108

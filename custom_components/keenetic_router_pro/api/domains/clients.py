@@ -118,6 +118,8 @@ class ClientsMixin:
                 "neighbours",
                 "items",
             ) or _dict_items(data)
+            if not neighbours and not isinstance(data, (dict, list)):
+                raise KeeneticApiError("Invalid neighbour table")
 
         return [
             neighbour
